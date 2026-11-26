@@ -1,0 +1,82 @@
+{
+  "name": "n79",
+  "model": "Nokia N79",
+  "platform": "s60v3",
+  "os": "Symbian OS 9.3 / S60 3rd Edition FP2",
+  "screen": {
+    "width": 240,
+    "height": 320,
+    "touch": false,
+    "orientation": "portrait"
+  },
+  "input": {
+    "kind": "keypad",
+    "keys": {
+      "Up": "EKeyUpArrow",
+      "Down": "EKeyDownArrow",
+      "Left": "EKeyLeftArrow",
+      "Right": "EKeyRightArrow",
+      "Return": "EKeySelect",
+      "Escape": "EKeyBackspace",
+      "F1": "EKeyLeftSoftkey",
+      "F2": "EKeyRightSoftkey",
+      "F3": "EKeyMenu",
+      "F4": "EKeySend",
+      "F5": "EKeyEnd",
+      "F6": "EKeyClear",
+      "0": "EKey0",
+      "1": "EKey1",
+      "2": "EKey2",
+      "3": "EKey3",
+      "4": "EKey4",
+      "5": "EKey5",
+      "6": "EKey6",
+      "7": "EKey7",
+      "8": "EKey8",
+      "9": "EKey9",
+      "*": "EKeyStar",
+      "#": "EKeyHash"
+    }
+  },
+  "capabilities": {
+    "screen_capture": {
+      "state": "expected",
+      "api": "CWsScreenDevice::CopyScreenToBitmap",
+      "capability_required": null,
+      "note": "no capability requirement in the Symbian OS 9.3 platform security tables; still to be confirmed on the device"
+    },
+    "key_injection": {
+      "state": "blocked",
+      "api": "RWsSession::SimulateKeyEvent",
+      "capability_required": "SwEvent",
+      "note": "system capability: needs a patched phone (Open4All) or a developer certificate"
+    },
+    "touch_injection": {
+      "state": "not_applicable",
+      "api": "RWsSession::SimulateRawEvent",
+      "capability_required": "SwEvent"
+    },
+    "file_transfer": {
+      "state": "working",
+      "api": "Python os module (PyS60)"
+    },
+    "sis_install": {
+      "state": "unverified",
+      "api": "Symbian Software Install",
+      "note": "no public API for silent install found yet"
+    },
+    "process_listing": {
+      "state": "blocked",
+      "api": "TFindProcess",
+      "note": "native helper needed"
+    },
+    "usb": {
+      "state": "unverified",
+      "note": "PC Suite mode exposes 0421:0187 with a CDC-ACM port and a Nokia USB packet-network interface; both belong to Nokia's PC Suite USB stack"
+    }
+  },
+  "notes": [
+    "Reference device for Phase 1",
+    "240x320 screen, physical keypad, no touch"
+  ]
+}

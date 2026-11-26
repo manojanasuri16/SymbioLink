@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""symadb - ADB-style device management for Symbian phones running the
+SymbianBridge device server.
+
+Phase 1 commands: devices, connect, disconnect, caps, shell info|battery|ls,
+push, pull, screencap. Everything else is listed as pending/blocked in
+docs/CHECKLIST.md - nothing here pretends to work.
+"""
+
+import argparse
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
+
+from symbridge import discover, proto  # noqa: E402
+from symbridge.device import (  # noqa: E402
+    RemoteError,
+    connect,
+    load_state,
+    save_state,
+)
+from symbridge.transport import DEFAULT_PORT  # noqa: E402
+
+VERSION = "0.1.0"
+
+
+def target_from_args(args):
+    """-s host[:port] > $SYMADB_DEVICE > last connect > single discovered phone."""
+    spec = args.device or os.environ.get("SYMADB_DEVICE")
+    if spec:
+        return parse_spec(spec)
+    last = load_state().get("last")
+    if last:
+        return parse_spec(last)
+    found = discover(2.0)
+    if len(found) == 1:
+        return found[0].host, found[0].port
+    if not found:
+        raise SystemExit("no phone: run 'symadb devices --discover', then 'symadb connect <ip>'")
+    raise SystemExit(
+        "several phones found: " + ", ".join("%s:%d" % (a.host, a.port) for a in found)
+    )
+
+
+def parse_spec(spec):
+    host, _, port = spec.partition(":")
+    return host, int(port or DEFAULT_PORT)
+
+
+def open_device(args):
+    host, port = target_from_args(args)
+    return connect(host, port, timeout=args.timeout)
+
+
+def cmd_devices(args):
+    found = discover(args.wait)
+    if not found:
+        print("no phones announced (start the SymbianBridge app on the phone)")
+        return 1
+    last = load_state().get("last")
+    for ann in found:
+        mark = "*" if last == "%s:%d" % (ann.host, ann.port) else " "
+        print("%s %-15s:%-5d %s" % (mark, ann.host, ann.port, ann.label))
+    return 0
+
+
+def cmd_connect(args):
+    host, port = parse_spec(args.address) if args.address else target_from_args(args)
+    dev = connect(host, port, timeout=args.timeout)
+    info = dev.hello_info or {}
+    dev.close()
+    save_state({"last": "%s:%d" % (host, port)})
+    print("connected to %s:%d" % (host, port))
+    print("  device: %s" % info.get("device", {}).get("model", "unknown"))
+    print("  server: %s" % info.get("server", "?"))
+    return 0
+
+
+def cmd_disconnect(args):
+    state = load_state()
+    if not state.get("last"):
+        print("nothing to disconnect")
+        return 0
+    print("forgot %s" % state["last"])
+    save_state({"last": None})
+    return 0
+
+
+def cmd_caps(args):
+    dev = open_device(args)
+    try:
+        print(json.dumps(dev.caps(), indent=2, sort_keys=True))
+    finally:
+        dev.close()
+    return 0
+
+
+def cmd_shell(args):
+    dev = open_device(args)
+    try:
+        what = args.what
+        if what == "info":
+            print(json.dumps(dev.info(), indent=2, sort_keys=True))
+        elif what == "battery":
+            print(json.dumps(dev.battery(), indent=2, sort_keys=True))
+        elif what == "ls":
+            path = args.path or "C:\\"
+            listing = dev.ls(path)
+            for entry in listing.get("entries", []):
+                kind = "d" if entry.get("dir") else "-"
+                print("%s %10d %s" % (kind, int(entry.get("size", 0)), entry.get("name")))
+            if listing.get("error"):
+                print("error: %s" % listing["error"], file=sys.stderr)
+                return 1
+        else:
+            raise SystemExit("unknown shell command %r" % what)
+    finally:
+        dev.close()
+    return 0
+
+
+def cmd_push(args):
+    local, remote = args.local, args.remote
+    if remote.endswith("/") or remote.endswith("\\"):
+        remote = remote + os.path.basename(local)
+    dev = open_device(args)
+    try:
+        sent = dev.write_file(remote, local_path=local)
+        print("pushed %s -> %s (%d bytes)" % (local, remote, sent))
+    finally:
+        dev.close()
+    return 0
+
+
+def cmd_pull(args):
+    remote, local = args.remote, args.local
+    if os.path.isdir(local):
+        local = os.path.join(local, remote.replace("\\", "/").rsplit("/", 1)[-1])
+    dev = open_device(args)
+    try:
+        blob = dev.read_file(remote)
+    finally:
+        dev.close()
+    with open(local, "wb") as fh:
+        fh.write(blob)
+    print("pulled %s -> %s (%d bytes)" % (remote, local, len(blob)))
+    return 0
+
+
+def cmd_screencap(args):
+    dev = open_device(args)
+    try:
+        head, blob = dev.screencap()
+    finally:
+        dev.close()
+    with open(args.output, "wb") as fh:
+        fh.write(blob)
+    print(
+        "saved %s (%dx%d %s, %d bytes)"
+        % (
+            args.output,
+            int(head.get("width", 0)),
+            int(head.get("height", 0)),
+            head.get("mime", "application/octet-stream"),
+            len(blob),
+        )
+    )
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="symadb", description=__doc__)
+    parser.add_argument("--version", action="version", version="symadb " + VERSION)
+    parser.add_argument("-s", "--device", help="host[:port] of the phone (before the command)")
+    parser.add_argument("--timeout", type=float, default=8.0)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("devices", help="list phones announcing on the network")
+    p.add_argument("--discover", action="store_true", help="(default) listen for announcements")
+    p.add_argument("--wait", type=float, default=2.0, help="seconds to listen (default 2)")
+    p.set_defaults(func=cmd_devices)
+
+    p = sub.add_parser("connect", help="connect and remember the phone")
+    p.add_argument("address", nargs="?", help="host[:port]; omit to use discovery/last")
+    p.set_defaults(func=cmd_connect)
+
+    p = sub.add_parser("disconnect", help="forget the remembered phone")
+    p.set_defaults(func=cmd_disconnect)
+
+    p = sub.add_parser("caps", help="capability report from the phone")
+    p.set_defaults(func=cmd_caps)
+
+    p = sub.add_parser("shell", help="run a command on the phone")
+    p.add_argument("what", choices=["info", "battery", "ls"])
+    p.add_argument("path", nargs="?", help="path for 'ls'")
+    p.set_defaults(func=cmd_shell)
+
+    p = sub.add_parser("push", help="copy a file to the phone")
+    p.add_argument("local")
+    p.add_argument("remote", nargs="?", default="C:\\Data\\",
+                   help="destination file or folder (default C:\\Data\\)")
+    p.set_defaults(func=cmd_push)
+
+    p = sub.add_parser("pull", help="copy a file from the phone")
+    p.add_argument("remote")
+    p.add_argument("local", nargs="?", default=".")
+    p.set_defaults(func=cmd_pull)
+
+    p = sub.add_parser("screencap", help="save a JPEG screenshot")
+    p.add_argument("output", nargs="?", default="screenshot.jpg")
+    p.set_defaults(func=cmd_screencap)
+
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except (RemoteError, proto.ProtocolError) as exc:
+        print("symadb: %s" % exc, file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print("symadb: connection failed: %s" % exc, file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

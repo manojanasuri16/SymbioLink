@@ -1,0 +1,28 @@
+// symbridge.pyd: screen capture, HAL facts and the real capability list
+// (see ../src/symbridge.cpp).
+//
+// The module is loaded into the PyS60 app process, so it must not require more
+// capabilities than the app itself has. These are the user-grantable ones a
+// self-signed SIS can hold; screen capture needs none of them.
+TARGET        symbridge.pyd
+TARGETTYPE    dll
+UID           0x1000008d 0xE7A3D601
+CAPABILITY    LocalServices NetworkServices ReadUserData WriteUserData UserEnvironment
+VENDORID      0
+EPOCALLOWDLLDATA
+
+SYSTEMINCLUDE \epoc32\include
+SYSTEMINCLUDE \epoc32\include\python
+SYSTEMINCLUDE \epoc32\include\libc
+
+USERINCLUDE   ..\src
+
+SOURCEPATH    ..\src
+SOURCE        symbridge.cpp
+
+// python222.lib is PyS60 1.4.5 (Python 2.2); the rest are the WS session,
+// bitmap server and HAL APIs.
+LIBRARY       python222.lib euser.lib ws32.lib fbscli.lib hal.lib
+
+// the export list (initsymbridge at ordinal 1) is ..\eabi\symbridge.def
+NOSTRICTDEF

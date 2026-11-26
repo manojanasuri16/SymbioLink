@@ -1,0 +1,24 @@
+# build output
+build/
+dist/
+phone/native/out/
+phone/native/symbridge/group/ABLD.BAT
+phone/native/symbridge/group/*.uid.*
+phone/native/symbridge/group/data/
+phone/native/symbridge/group/gcce/
+*.o
+*.dso
+*.sis
+*.sisx
+
+# signing keys: never commit these
+cert/
+
+# python
+__pycache__/
+*.pyc
+
+# editors / tools
+.freebuff/
+.idea/
+.vscode/
