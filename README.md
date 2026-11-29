@@ -1,62 +1,174 @@
 # SymbioLink
 
-*Symbian, from "symbiosis": the PC and the phone working together.*
+[![PyPI](https://img.shields.io/pypi/v/symbiolink)](https://pypi.org/project/symbiolink/)
+[![Python](https://img.shields.io/pypi/pyversions/symbiolink)](https://pypi.org/project/symbiolink/)
+[![Tests](https://github.com/manojanasuri16/SymbioLink/actions/workflows/tests.yml/badge.svg)](https://github.com/manojanasuri16/SymbioLink/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**ADB and scrcpy for Symbian phones.** A Linux-first device bridge for Nokia
-S60 / Symbian handsets: a device-side server, an `adb`-style command line tool
-(`symdb`) and a screen mirroring and keypad client (`symcast`, PyQt5).
+**adb and scrcpy, for Symbian.** Android has `adb` (Android Debug Bridge) and
+`scrcpy`. SymbioLink brings the same workflow to Symbian S60 3rd Edition phones:
 
-> **Needs a hacked phone for full functionality.** SymbioLink is built for
-> phones with platform security relaxed (**Open4All** via RomPatcher+, or a
-> developer certificate). The package asks for `SwEvent` (key control) and
-> `CommDD` (USB cable), which a stock phone will not grant: an unhacked phone
-> refuses to install it ("Access not granted" / "Certificate error").
-> How to hack an S60v3 phone:
-> [Unlock guide on RetroArchive](https://manojanasuri16.github.io/RetroArchive/guides/unlock-n79/)
-> and [symbian-unlock-guide](https://github.com/manojanasuri16/symbian-unlock-guide).
-> If the phone is hacked but Open4All is off when you install, you get the
-> same refusal: switch it on in RomPatcher+ and install again.
+| Android | Symbian (this package) | What it is |
+|---|---|---|
+| `adb` - Android Debug Bridge | **`symdb` - Symbian Debug Bridge** | command line: connect, files, screenshots, keys, text, device info |
+| `scrcpy` | **`symcast`** | live screen mirror with full keypad control |
 
-Built for S60 3rd Edition phones (Symbian OS 9.1-9.3). Capabilities are
-reported by the device, hardware details live in device profiles, and API
-differences live in platform adapters, so nothing is tied to one model.
+Both come from one Python package, and talk to the small **SymbioLink** app on
+the phone over **Wi-Fi or a USB cable**. The name: *Symbian* comes from
+*symbiosis*, the PC and the phone working together.
 
-*Tested on: Nokia N79 (FP2) and Nokia N82 (FP1).*
+```sh
+pip install symbiolink
+symdb connect --usb          # or: symdb connect 192.168.1.20
+symdb shell info
+symcast --usb                # mirror and control the phone
+```
 
-> **Status: 0.4.2 (Wi-Fi and USB cable verified on real phones).** On
-> firmware 10.045 (RM-348), 2026-11-29, the server, the PC client and the
-> `symcast` viewer were run against the phone over both transports: connect,
-> device info, file transfer, live mirror and keypad input. The limits that
-> remain (about 10 fps, no process or app list, no silent install, one client at
-> a time, no authentication) are listed below and in
-> [docs/CHECKLIST.md](docs/CHECKLIST.md). Nothing in this repository claims a
-> phone result that was not observed.
+> **Needs a hacked phone for full functionality.** The phone app asks for
+> `SwEvent` (key control) and `CommDD` (USB cable), which a stock phone will
+> not grant, so an unhacked phone refuses the install. Turn on **Open4All**
+> (RomPatcher+) or use a developer certificate first:
+> [unlock guide](https://manojanasuri16.github.io/RetroArchive/guides/unlock-n79/),
+> [symbian-unlock-guide](https://github.com/manojanasuri16/symbian-unlock-guide).
+
+Built for S60 3rd Edition (Symbian OS 9.1-9.3, FP1 and FP2). *Tested on: Nokia
+N79 (FP2) and Nokia N82 (FP1), over Wi-Fi and USB.*
 
 ---
 
-## Why
+## Install
 
-Android has `adb` and `scrcpy`. Symbian has nothing equivalent: file transfer
-tools, remote-control tools and screenshot utilities existed, but they are
-closed, dead or tied to one model. SymbioLink aims at the same workflow:
+The package is on PyPI as [`symbiolink`](https://pypi.org/project/symbiolink/).
+It needs Python 3.9+ on Linux and brings PyQt5 for `symcast`; `symdb` itself
+uses only the standard library. The phone installer (`SymbioLink.sis`) and the
+Linux USB rule ship inside the package.
+
+| How | Command | Use it when |
+|---|---|---|
+| pip | `pip install symbiolink` | you have a virtual environment or `--user` install |
+| pipx (recommended for the commands) | `pipx install symbiolink` | you want `symdb` / `symcast` on your PATH in their own environment |
+| uv tool | `uv tool install symbiolink` | same, with uv |
+| uv project | `uv add symbiolink` | you use SymbioLink from your own Python code (see *Python API*) |
+| Latest from GitHub | `pipx install git+https://github.com/manojanasuri16/SymbioLink.git` | you want `master` before the next release |
+
+Upgrade with `pipx upgrade symbiolink` (or `pip install -U symbiolink`,
+`uv tool upgrade symbiolink`). Check with `symdb --version`.
+
+<details>
+<summary>Run from a clone (development)</summary>
 
 ```sh
-symdb devices
-symdb connect 192.168.1.20
-symdb shell info
-symdb push photo.jpg C:\Data\
-symdb pull C:\Data\notes.txt .
-symdb screencap screen.jpg
+git clone https://github.com/manojanasuri16/SymbioLink.git
+cd SymbioLink
+uv sync
+uv run symdb --version
+uv run symcast --fake        # a simulated phone, no hardware needed
+```
+</details>
+
+## First run
+
+1. **Hack the phone** (Open4All on), see the box above.
+2. **Install Python for S60 1.4.5** on the phone (interpreter + script shell
+   for S60 3rd Edition), like every PyS60 app.
+3. **Put the SymbioLink app on the phone.** The package carries it:
+   ```sh
+   symdb sis-path        # prints where SymbioLink.sis is
+   ```
+   Copy it to the memory card (mass storage mode or a card reader) or send it
+   over Bluetooth, and open it in **Files** on the phone. Install it on the
+   **same drive as Python for S60**. Later updates can go over the link itself:
+   `symdb install-app`, then open **Files > Phone memory > SymbioLink.sis**.
+4. **USB cable only, once per PC (Linux):**
+   ```sh
+   symdb setup-udev --install   # shows the rule, asks, then installs it
+   ```
+5. **Open SymbioLink on the phone** and leave it running (press End to go to
+   the home screen; it keeps running). Then:
+   ```sh
+   symcast --usb              # phone in PC Suite mode, over the cable
+   symcast 192.168.1.20       # or over Wi-Fi (the IP is on the app screen)
+   symcast --discover         # or let it find the phone on the LAN
+   ```
+
+## adb commands and their symdb equivalents
+
+Connect once (`symdb connect ...`) and the phone is remembered; `-s DEVICE`
+picks one per command (`-s 192.168.1.20`, `-s usb`, `-s usb:/dev/ttyACM1`).
+
+| adb (Android) | symdb (Symbian) | Notes |
+|---|---|---|
+| `adb devices` | `symdb devices --discover` | phones announcing on the LAN (UDP 47021) |
+| `adb connect 192.168.1.20` | `symdb connect 192.168.1.20` | Wi-Fi, TCP 47020 |
+| *(adb over USB)* | `symdb connect --usb` | PC Suite mode; auto-detects `/dev/ttyACM*` |
+| `adb disconnect` | `symdb disconnect` | forget the remembered phone |
+| `adb push photo.jpg /sdcard/` | `symdb push photo.jpg 'E:\Images\'` | Symbian paths: `C:` phone memory, `E:` memory card |
+| `adb pull /sdcard/file.txt .` | `symdb pull 'E:\file.txt' .` | |
+| `adb shell ls /sdcard` | `symdb shell ls 'E:\'` | |
+| `adb shell mkdir ...` | `symdb shell mkdir 'E:\Others\new'` | |
+| `adb shell rm ...` | `symdb shell rm 'E:\Others\old.txt'` | files or empty folders |
+| `adb shell getprop` / `dumpsys` | `symdb shell info` | model, firmware, screen, memory, native module |
+| `adb shell dumpsys battery` | `symdb shell battery` | |
+| `adb shell input keyevent KEYCODE_MENU` | `symdb input key menu` | keys: `up down left right select lsk rsk call end menu clear 0-9 star hash` |
+| `adb shell input text "hello"` | `symdb input text hello` | |
+| `adb exec-out screencap -p > s.png` | `symdb screencap s.jpg` | JPEG, full 240x320 |
+| `adb install app.apk` | `symdb install-app` | pushes the bundled SymbioLink.sis; you confirm on the phone (no silent install on Symbian) |
+| `adb version` | `symdb --version` | |
+| - | `symdb caps` | what this phone can and cannot do |
+| - | `symdb sis-path`, `symdb setup-udev` | setup helpers |
+| `adb logcat`, `adb reboot`, `adb shell ps`, `adb shell am start` | *not yet* | see the roadmap; app/process lists need native helpers |
+
+## scrcpy and symcast
+
+| scrcpy | symcast | Notes |
+|---|---|---|
+| `scrcpy` | `symcast --usb` / `symcast 192.168.1.20` | about 8-10 fps (the phone's JPEG encoding is the limit) |
+| `scrcpy --record file.mp4` | `symcast ... --record file.avi` | MJPEG AVI via ffmpeg |
+| mouse and keyboard | keyboard + clickable keypad | the phones have no touchscreen |
+| `scrcpy --max-size` | `symcast --scale 2` | window scale |
+
+Keys in the symcast window: arrows = d-pad, Enter/Space = select, F1 / F2 =
+left / right softkey (Esc = right softkey), F3 = call, F4 = end, F5 = menu,
+Backspace/Delete = clear, 0-9 * # direct, Ctrl+T = type text, Ctrl+S =
+screenshot to ~/Pictures, Ctrl+R = reconnect, H or ? = help overlay.
+
+## Python API
+
+`uv add symbiolink` (or `pip install symbiolink`) and script the phone:
+
+```python
+from symbiolink import connect
+
+phone = connect("usb", 47020)            # or connect("192.168.1.20", 47020)
+print(phone.info()["model"], phone.battery())
+
+phone.write_file("E:\\Others\\notes.txt", data=b"hello from the PC")
+print(phone.read_file("E:\\Others\\notes.txt"))
+for entry in phone.ls("E:\\Others\\")["entries"]:
+    print(entry["name"], entry["size"])
+
+meta, jpeg = phone.screencap()
+open("screen.jpg", "wb").write(jpeg)
+
+phone.request("input.key", key="menu")   # press a key
+phone.request("input.text", text="hi")   # type text
+phone.close()
 ```
 
-and `symcast` for live mirroring and keypad control.
+The wire protocol (SL/1) is documented in
+[protocol/slproto.md](protocol/slproto.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+> **Status: 0.4.4.** Wi-Fi and USB verified on real phones (connect, device
+> info, file transfer, live mirror, every key). Remaining limits (about 10 fps,
+> no process or app list, no silent install, one client at a time, no
+> authentication) are listed below and in [docs/CHECKLIST.md](docs/CHECKLIST.md).
 
 ## What works today
 
 | Area | State | Notes |
 |---|---|---|
 | SL/1 protocol (PC + phone + tests) | **working** | 37 offline tests pass (14 PC-side, 23 phone-side) |
-| Device server (PyS60 1.4.5), 0.4.2 | **working** | Wi-Fi and USB; one client at a time |
+| Device server (PyS60 1.4.5) | **working** | Wi-Fi and USB; one client at a time |
 | `_symbiolink.pyd` (native screen capture, HAL facts, capability list, key injection), UID `0xE7A3D5F7` | **working** | keys and stream verified on the phone |
 | `symbiolink_usb.exe` USB relay (phone side), UID `0xE7A3D5F8` | **working** | CDC-ACM port to the server, PC Suite mode |
 | USB transport (PC side, `--usb`) | **working** | needs the udev rule; ~0.65 s to auto-detect |
@@ -71,7 +183,7 @@ and `symcast` for live mirroring and keypad control.
 | Touch injection | **blocked** | needs a touchscreen device (S60 5th Edition / Symbian^3) |
 | App list, process list, SIS install from the bridge | **blocked** | needs native helpers (`RApaLsSession`, `TFindProcess`); the install UI is the only route |
 
-## Requirements
+## Requirements in detail
 
 **Phone**
 
@@ -111,126 +223,9 @@ and `symcast` for live mirroring and keypad control.
   (GnuPoc + CodeSourcery GCCE 3.4.3 + S60 3.2 SDK) and Python 2.7 for ensymble.
   The PC package already ships a built `SymbioLink.sis`.
 
-## Installation
+## Details
 
-### As a global CLI (recommended)
-
-```sh
-pipx install symbiolink
-```
-
-This puts `symdb` and `symcast` on your PATH, in their own environment. With uv
-instead:
-
-```sh
-uv tool install symbiolink
-```
-
-The package also carries the phone installer (`SymbioLink.sis`) and the Linux
-udev rule, so nothing else has to be downloaded.
-
-<details>
-<summary>Install straight from GitHub with pipx</summary>
-
-```sh
-pipx install git+https://github.com/manojanasuri16/SymbioLink.git
-```
-
-Useful for the latest `master` without waiting for a PyPI release.
-</details>
-
-<details>
-<summary>Run from a clone (for development)</summary>
-
-```sh
-git clone https://github.com/manojanasuri16/SymbioLink.git
-cd SymbioLink
-uv sync
-uv run symdb --version
-uv run symcast --fake
-```
-
-Pip alternative: `pip install -e .` inside a virtual environment.
-</details>
-
-## First run
-
-1. **Hack the phone** (Open4All on), see the box at the top. Without it the
-   installer refuses SymbioLink.
-2. **Install Python for S60 1.4.5** on the phone (the interpreter and the
-   script shell SIS for S60 3rd Edition), as every PyS60 app needs.
-3. **Get SymbioLink onto the phone.** The first install has to go by memory
-   card or Bluetooth, because `symdb` can only talk to the phone once the app
-   runs:
-   ```sh
-   symdb sis-path        # prints where the bundled SymbioLink.sis is
-   ```
-   Copy that file to the memory card (USB mass storage mode or a card reader)
-   or send it over Bluetooth, then open it in **Files** on the phone. Later
-   updates can go over the bridge itself:
-   ```sh
-   symdb install-app     # pushes it to C:\Data\SymbioLink.sis
-   ```
-   then open **Files > Phone memory > SymbioLink.sis** on the phone. If an
-   older SymbioLink is refused or does not start cleanly, uninstall it first
-   (0.2.0 moved the `_symbiolink.pyd` UID to `0xE7A3D5F7`; the app UID is still
-   `0xE7A3D601`, `symbiolink_usb.exe` is `0xE7A3D5F8`). The package is self-signed,
-   valid 2008-2037, so it also installs when the phone clock is wrong.
-4. **For the USB cable (Linux, once):**
-   ```sh
-   symdb setup-udev            # shows the rule and the sudo commands
-   symdb setup-udev --install  # runs them (asks first; -y to skip)
-   ```
-5. **Open SymbioLink on the phone** and leave it running (it shows the port,
-   the client state and the last command; `Select` toggles the UDP
-   announcement, `Back` exits; the USB relay `symbiolink_usb.exe` starts with the app,
-   **Start USB relay** in the menu restarts it). Then mirror it:
-   ```sh
-   symcast --usb              # phone in PC Suite mode, over the cable
-   symcast 192.168.1.20       # or over Wi-Fi
-   ```
-
-## Usage
-
-Over Wi-Fi:
-
-```sh
-symdb devices --discover          # phones broadcasting on the LAN
-symdb connect 192.168.1.20        # remembered in ~/.config/symbiolink
-symdb caps                        # what this phone can and cannot do
-symdb shell info
-symdb shell battery
-symdb shell ls 'C:\Data'
-symdb push photo.jpg 'C:\Data\'
-symdb pull 'C:\Data\file.txt' .
-symdb screencap screen.jpg
-```
-
-Over the USB cable (phone in PC Suite mode, relay started):
-
-```sh
-symdb connect --usb               # auto-detects /dev/ttyACM1 (remembered)
-symdb shell info                  # same commands once connected
-symdb -s usb:/dev/ttyACM1 caps    # or name the port explicitly
-```
-
-Setup helpers: `symdb sis-path`, `symdb install-app [--to PATH]`,
-`symdb setup-udev [--install] [-y]`, `symdb --version`.
-
-Live mirror and keypad (PyQt5):
-
-```sh
-symcast 192.168.1.20             # or --discover; --scale 2 --quality 50
-symcast --usb                    # the cable instead of Wi-Fi
-symcast 192.168.1.20 --record session.avi   # MJPEG AVI via ffmpeg
-```
-
-Keys: arrows = d-pad (held), Enter/Space = select, F1 = left softkey, F2 or Esc =
-right softkey, F3 = call (opens dialled numbers), F4 = end (clears the dialer,
-closes apps; if the bridge itself is in front it opens Menu first, so the bridge
-is not closed), F5 = menu, Backspace/Delete/C = clear, 0-9 * # direct,
-Ctrl+T = send text, Ctrl+S = screenshot to ~/Pictures, Ctrl+R = reconnect,
-H or ? = help overlay. The keypad on screen is clickable.
+### Ports and devices
 
 `-s host[:port]` selects a device explicitly, `-s usb` or `--usb` the cable;
 `SYMDB_DEVICE` does the same from the environment. Ports: **47020/TCP** (server,

@@ -1,10 +1,7 @@
-"""symdb - ADB-style device management for Symbian phones running the
-SymbioLink device server.
-
-Phase 1 commands: devices, connect, disconnect, caps, shell info|battery|ls,
-push, pull, screencap, plus setup helpers: setup-udev, install-app, sis-path.
-Everything else is listed as pending/blocked in docs/CHECKLIST.md - nothing
-here pretends to work.
+"""symdb - Symbian Debug Bridge: what adb is for Android, for Symbian S60 3rd
+Edition phones running the SymbioLink app. Connect over Wi-Fi or a USB
+cable, copy files, take screenshots, press keys, type text and read device
+info. For the live screen mirror use symcast.
 """
 
 import argparse
@@ -136,6 +133,11 @@ def cmd_shell(args):
             if listing.get("error"):
                 print("error: %s" % listing["error"], file=sys.stderr)
                 return 1
+        elif what in ("mkdir", "rm"):
+            if not args.path:
+                raise SystemExit("symdb shell %s needs a path" % what)
+            (dev.mkdir if what == "mkdir" else dev.rm)(args.path)
+            print("ok")
         else:
             raise SystemExit("unknown shell command %r" % what)
     finally:
@@ -189,6 +191,25 @@ def cmd_screencap(args):
             len(blob),
         )
     )
+    return 0
+
+
+KEY_HELP = ("up down left right select lsk rsk call end menu clear "
+            "0-9 star hash")
+
+
+def cmd_input(args):
+    """adb shell input keyevent / text, for Symbian."""
+    dev = open_device(args)
+    try:
+        if args.kind == "key":
+            for name in args.values:
+                dev.request("input.key", key=name, action=args.action)
+        else:
+            dev.request("input.text", text=" ".join(args.values))
+        print("ok")
+    finally:
+        dev.close()
     return 0
 
 
@@ -289,7 +310,7 @@ def build_parser():
     p.set_defaults(func=cmd_caps)
 
     p = sub.add_parser("shell", help="run a command on the phone")
-    p.add_argument("what", choices=["info", "battery", "ls"])
+    p.add_argument("what", choices=["info", "battery", "ls", "mkdir", "rm"])
     p.add_argument("path", nargs="?", help="path for 'ls'")
     p.set_defaults(func=cmd_shell)
 
@@ -307,6 +328,13 @@ def build_parser():
     p = sub.add_parser("screencap", help="save a JPEG screenshot")
     p.add_argument("output", nargs="?", default="screenshot.jpg")
     p.set_defaults(func=cmd_screencap)
+
+    p = sub.add_parser("input", help="press keys or type text on the phone (adb shell input)")
+    p.add_argument("kind", choices=["key", "text"])
+    p.add_argument("values", nargs="+", help="key names (%s) or the text to type" % KEY_HELP)
+    p.add_argument("--action", choices=["press", "down", "up"], default="press",
+                   help="for keys: press (default), or hold with down/up")
+    p.set_defaults(func=cmd_input)
 
     p = sub.add_parser("install-app", help="push the bundled SymbioLink.sis to the phone")
     p.add_argument("--to", default="C:\\Data\\SymbioLink.sis", metavar="PATH",

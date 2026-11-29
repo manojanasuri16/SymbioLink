@@ -28,7 +28,7 @@ try:
 except Exception:
     DEVICE = None
 
-VERSION = 'symbiolink 0.4.3'
+VERSION = 'symbiolink 0.4.4'
 PORT = 47020
 ANNOUNCE_PORT = 47021
 TICK = 0.4

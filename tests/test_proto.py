@@ -267,6 +267,24 @@ class SymdbCli(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertIn("Fake N79", text)
 
+    def test_input_key_and_text(self):
+        code, text = self.run_cli("-s", self.address, "input", "key", "menu", "select")
+        self.assertEqual(code, 0, text)
+        code, text = self.run_cli("-s", self.address, "input", "text", "hello", "N79")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.phone.keys, [("menu", "press"), ("select", "press")])
+        self.assertEqual(self.phone.texts, ["hello N79"])
+
+    def test_shell_mkdir_and_rm(self):
+        code, text = self.run_cli("-s", self.address, "shell", "mkdir", "C:\\Data\\newdir")
+        self.assertEqual(code, 0, text)
+        code, text = self.run_cli("-s", self.address, "shell", "ls", "C:\\Data\\")
+        self.assertIn("newdir", text)
+        code, text = self.run_cli("-s", self.address, "shell", "rm", "C:\\Data\\newdir")
+        self.assertEqual(code, 0, text)
+        code, text = self.run_cli("-s", self.address, "shell", "ls", "C:\\Data\\")
+        self.assertNotIn("newdir", text)
+
     def test_push_and_pull_through_the_cli(self):
         src = os.path.join(self.out.name, "upload.txt")
         with open(src, "w", encoding="utf-8") as fh:

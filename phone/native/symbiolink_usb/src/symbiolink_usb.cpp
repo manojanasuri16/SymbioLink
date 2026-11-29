@@ -28,7 +28,7 @@ _LIT(KMutexName, "symbiolink_usb_E7A3D5F8");
 _LIT(KCsy, "ECACM");
 _LIT(KLog1, "E:\\symbiolink_usb_log.txt");
 _LIT(KLog2, "C:\\Data\\symbiolink_usb_log.txt");
-_LIT8(KVersion, "symbiolink_usb 0.4.3");
+_LIT8(KVersion, "symbiolink_usb 0.4.4");
 
 const TInt KServerPort = 47020;
 const TInt KRetryUs = 2000000;
