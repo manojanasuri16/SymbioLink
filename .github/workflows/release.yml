@@ -54,6 +54,11 @@ jobs:
           name: dist
           path: dist/
 
+      - name: Checksums
+        run: |
+          cp src/symbiolink/data/SymbioLink.sis dist/
+          (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -64,7 +69,6 @@ jobs:
           # who copy it to a memory card without installing the PC package
           files: |
             dist/*
-            src/symbiolink/data/SymbioLink.sis
           fail_on_unmatched_files: true
 
   pypi-publish:

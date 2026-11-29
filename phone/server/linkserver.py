@@ -28,7 +28,7 @@ try:
 except Exception:
     DEVICE = None
 
-VERSION = 'symbiolink 0.4.2'
+VERSION = 'symbiolink 0.4.3'
 PORT = 47020
 ANNOUNCE_PORT = 47021
 TICK = 0.4
@@ -503,6 +503,11 @@ class Bridge(object):
             self.send_err(st['seq'], 'stream stopped: %s' % str(e))
             return
         st['fails'] = 0
+        if self.stream is not st or self.conn is None:
+            # The encode (Image.save) runs a nested scheduler: a stop or a
+            # disconnect can arrive meanwhile. Drop this frame so nothing is
+            # sent after the stop reply.
+            return
         t1 = time.clock()
         st['t_enc'] = st.get('t_enc', 0.0) + (t1 - t0)
         st['t_cap'] = st.get('t_cap', 0.0) + getattr(self.handlers.platform, 'last_capture_s', 0.0)

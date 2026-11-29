@@ -59,6 +59,15 @@ Bugs found on the phone and fixed in this release:
 - stream died with "Image object busy"; the capture now retries and the viewer restarts the stream;
 - keys were lost while the display was off.
 
+### Second phone: S60 3rd Edition FP1 (Nokia N82, firmware 35.0.002 RM-313), 2026-11-29, 0.4.2-0.4.3
+
+| Item | Evidence |
+|---|---|
+| Install and native module on FP1 | `_symbiolink.pyd` loads (`native.loaded: true`); model detected from the firmware product code |
+| Wi-Fi: stream, files, all keys | 7.6 fps; push 130 KB/s, pull 303 KB/s; every key and the keypad checked on screen through `symcast` |
+| USB cable (PC Suite mode) | relay owns `ACM::1` (`/dev/ttyACM1`); 7.2-7.6 fps, push 112 KB/s, pull 255 KB/s, 65 ms round trip; keys verified |
+| Fixes from this phone | relay no longer takes the modem port (the N82 allows a shared open of `ACM::0`); no stream frame after the stop reply |
+
 ## Pending (needs the phone)
 
 Everything in this table is implemented or designed. None of it has been run on

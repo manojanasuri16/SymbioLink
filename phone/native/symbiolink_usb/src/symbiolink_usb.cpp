@@ -28,7 +28,7 @@ _LIT(KMutexName, "symbiolink_usb_E7A3D5F8");
 _LIT(KCsy, "ECACM");
 _LIT(KLog1, "E:\\symbiolink_usb_log.txt");
 _LIT(KLog2, "C:\\Data\\symbiolink_usb_log.txt");
-_LIT8(KVersion, "symbiolink_usb 0.4.2");
+_LIT8(KVersion, "symbiolink_usb 0.4.3");
 
 const TInt KServerPort = 47020;
 const TInt KRetryUs = 2000000;
@@ -264,7 +264,10 @@ TBool CRelay::OpenSerial()
     // is the free one (N79: ACM::0 is the modem and refuses, ACM::1 opens).
     // Pass 2 (nothing free): shared open, but never ACM::0 - on the N82 the
     // modem port accepts a shared open, and taking it breaks the link.
-    static const TInt units[] = { 0, 1, 2, 3 };
+    // ACM::1 first: on the N79 and N82 in PC Suite mode it is the free port
+    // the PC sees as the second ttyACM. ACM::0 (the modem) is tried last: it
+    // can be briefly free while the phone's modem service starts.
+    static const TInt units[] = { 1, 2, 3, 0 };
     TBool quiet = (iRetries > 0 && (iRetries % 30) != 0);   // log ~once a minute while retrying
     iRetries++;
     TInt unit = -1;
