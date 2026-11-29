@@ -17,12 +17,12 @@
       "Left": "EKeyLeftArrow",
       "Right": "EKeyRightArrow",
       "Return": "EKeySelect",
-      "Escape": "EKeyBackspace",
+      "Escape": "EKeyRightSoftkey",
       "F1": "EKeyLeftSoftkey",
       "F2": "EKeyRightSoftkey",
-      "F3": "EKeyMenu",
-      "F4": "EKeySend",
-      "F5": "EKeyEnd",
+      "F3": "EKeyYes",
+      "F4": "EKeyNo",
+      "F5": "EKeyApplication0",
       "F6": "EKeyClear",
       "0": "EKey0",
       "1": "EKey1",
@@ -46,7 +46,7 @@
       "note": "no capability requirement in the Symbian OS 9.3 platform security tables; still to be confirmed on the device"
     },
     "key_injection": {
-      "state": "blocked",
+      "state": "ok",
       "api": "RWsSession::SimulateKeyEvent",
       "capability_required": "SwEvent",
       "note": "system capability: needs a patched phone (Open4All) or a developer certificate"

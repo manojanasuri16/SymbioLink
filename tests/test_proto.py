@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline tests: SB/1 framing plus the full symadb client path against a fake
+"""Offline tests: SB/1 framing plus the full sydb client path against a fake
 phone. Runs with plain python3, no hardware and no third-party packages.
 
     python3 tests/test_proto.py
@@ -16,8 +16,8 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "pc"))
 sys.path.insert(0, HERE)
 
-from symbridge import proto  # noqa: E402
-from symbridge.device import Device, RemoteError, connect  # noqa: E402
+from symbiolink import proto  # noqa: E402
+from symbiolink.device import Device, RemoteError, connect  # noqa: E402
 from fake_phone import FakePhone  # noqa: E402
 
 
@@ -82,7 +82,7 @@ class ClientAgainstFakePhone(unittest.TestCase):
     def test_caps_roundtrip(self):
         caps = self.dev.caps()["caps"]
         self.assertEqual(caps["screen"]["state"], "ok")
-        self.assertEqual(caps["input"]["state"], "unsupported")
+        self.assertEqual(caps["input"]["state"], "ok")
 
     def test_info_and_battery(self):
         info = self.dev.info()
@@ -113,7 +113,126 @@ class ClientAgainstFakePhone(unittest.TestCase):
             self.dev.request("does.not.exist")
 
 
-class SymadbCli(unittest.TestCase):
+class PtyPhone:
+    """FakePhone logic on the master side of a pty, standing in for the
+    phone's USB CDC-ACM port + sbusb.exe relay. The client opens the slave
+    side with SerialTransport, exactly like /dev/ttyACM0."""
+
+    def __init__(self, root):
+        import threading
+
+        self.phone = FakePhone(root)
+        self.master, self.slave = os.openpty()
+        self.path = os.ttyname(self.slave)
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    # socket-alike over the master fd for FakePhone.handle()
+    def recv(self, n):
+        try:
+            return os.read(self.master, n)
+        except OSError:
+            return b""
+
+    def sendall(self, data):
+        view = memoryview(data)
+        while len(view):
+            view = view[os.write(self.master, view):]
+
+    def _serve(self):
+        try:
+            self.phone.handle(self)
+        except Exception:
+            pass
+
+    def stop(self):
+        for fd in (self.master, self.slave):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+class ClientOverUsbPty(ClientAgainstFakePhone):
+    """Every client test again, over the serial transport."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.pty = PtyPhone(self.tmp.name)
+        self.phone = self.pty.phone
+        self.dev = connect("usb:" + self.pty.path, 0)
+
+    def tearDown(self):
+        self.dev.close()
+        self.pty.stop()
+        self.tmp.cleanup()
+
+    def test_transport_is_serial(self):
+        from symbiolink.transport import SerialTransport
+
+        self.assertIsInstance(self.dev.transport, SerialTransport)
+        self.assertIs(self.dev.transport.sock, self.dev.transport)
+
+    def test_shutdown_wakes_a_blocked_reader(self):
+        t = self.dev.transport
+        t.settimeout(None)
+        t.shutdown()
+        self.assertEqual(t.recv(10), b"")
+
+
+class SerialTransportErrors(unittest.TestCase):
+    def test_permission_denied_explains_the_group(self):
+        from symbiolink.transport import SerialTransport
+
+        if os.geteuid() == 0:
+            self.skipTest("root can open anything")
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ttyACM9")
+            open(path, "wb").close()
+            os.chmod(path, 0)
+            with self.assertRaises(PermissionError) as ctx:
+                SerialTransport(path).open()
+            self.assertIn("usermod -aG uucp", str(ctx.exception))
+
+    def test_probe_skips_a_silent_port(self):
+        from symbiolink.device import connect_usb
+
+        silent_m, silent_s = os.openpty()
+        tmp = tempfile.TemporaryDirectory()
+        good = PtyPhone(tmp.name)
+        try:
+            import symbiolink.device as devmod
+
+            orig = devmod.find_usb_ports
+            devmod.find_usb_ports = lambda: [os.ttyname(silent_s), good.path]
+            try:
+                dev = connect_usb(None, probe_timeout=0.5)
+            finally:
+                devmod.find_usb_ports = orig
+            self.assertEqual(dev.transport.path, good.path)
+            self.assertIn("model", dev.hello_info["device"])
+            dev.close()
+        finally:
+            good.stop()
+            os.close(silent_m)
+            os.close(silent_s)
+            tmp.cleanup()
+
+    def test_vendor_filter_ignores_non_nokia(self):
+        from symbiolink import transport
+
+        orig = transport._usb_vendor
+        orig_glob = transport.glob.glob
+        transport._usb_vendor = lambda name: {"ttyACM0": "1d6b", "ttyACM1": "0421"}.get(name)
+        transport.glob.glob = lambda pat: ["/dev/ttyACM0", "/dev/ttyACM1"]
+        try:
+            self.assertEqual(transport.find_usb_ports(), ["/dev/ttyACM1"])
+        finally:
+            transport._usb_vendor = orig
+            transport.glob.glob = orig_glob
+
+
+class SydbCli(unittest.TestCase):
     """The real executable, run as a user would run it."""
 
     def setUp(self):
@@ -133,7 +252,7 @@ class SymadbCli(unittest.TestCase):
         import subprocess
 
         proc = subprocess.run(
-            [sys.executable, os.path.join(ROOT, "pc", "symadb")] + list(argv),
+            [sys.executable, os.path.join(ROOT, "pc", "sydb")] + list(argv),
             capture_output=True, text=True, env=self.env, timeout=60,
         )
         return proc.returncode, proc.stdout + proc.stderr
@@ -163,6 +282,21 @@ class SymadbCli(unittest.TestCase):
         code, text = self.run_cli("-s", self.address, "screencap", path)
         self.assertEqual(code, 0, text)
         self.assertGreater(os.path.getsize(path), 100)
+
+
+    def test_connect_usb_is_remembered(self):
+        pty = PtyPhone(self.tmp.name)
+        try:
+            code, text = self.run_cli("connect", "--usb", pty.path)
+            self.assertEqual(code, 0, text)
+            self.assertIn("connected to USB " + pty.path, text)
+            with open(os.path.join(self.out.name, "cfg", "symbiolink", "state.json")) as fh:
+                self.assertIn("usb:" + pty.path, fh.read())
+            code, text = self.run_cli("shell", "info")
+            self.assertEqual(code, 0, text)
+            self.assertIn("240", text)
+        finally:
+            pty.stop()
 
 
 if __name__ == "__main__":

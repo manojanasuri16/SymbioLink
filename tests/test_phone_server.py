@@ -16,6 +16,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, 'phone', 'server'))
+sys.path.insert(0, os.path.join(ROOT, 'phone', 'devices'))
 
 import minijson  # noqa: E402
 import proto  # noqa: E402
@@ -60,6 +61,26 @@ class FakePlatform(object):
     def extra_capabilities(self):
         return {}
 
+    keys = []
+    chars = []
+    jpeg_size = 1000
+
+    def screen_jpeg(self, quality):
+        self.last_quality = quality
+        size = self.jpeg_size
+        if quality < 50:
+            size = size / 4
+        return '\xff\xd8' + 'x' * size + '\xff\xd9', 240, 320
+
+    def input_capability(self):
+        return {'state': 'ok', 'detail': 'fake'}
+
+    def inject_key(self, scan, action):
+        self.keys.append((scan, action))
+
+    def send_char(self, code):
+        self.chars.append(code)
+
 
 class MiniJson(unittest.TestCase):
     def test_everything_roundtrips(self):
@@ -73,6 +94,78 @@ class MiniJson(unittest.TestCase):
 
     def test_broken_json_is_rejected(self):
         self.assertRaises(minijson.JSONError, minijson.loads, '{"a":')
+
+
+class Crc(unittest.TestCase):
+    """The pure-Python CRC32 must agree with the reference implementation.
+
+    Without this the two sides can drift apart silently: the framing tests on
+    each side would still pass while the phone rejected every PC frame.
+    """
+
+    def test_matches_binascii(self):
+        import binascii
+        import random
+        cases = ['', 'a', '{"op":"hello"}',
+                 '{"op":"hello","args":{"client":"sydb","proto":1}}']
+        rand = random.Random(1234)
+        for length in range(0, 200):
+            cases.append(''.join(chr(rand.randint(0, 255)) for _ in range(length)))
+        for text in cases:
+            self.assertEqual(proto.crc32(text) & 0xFFFFFFFF,
+                             binascii.crc32(text) & 0xFFFFFFFF,
+                             'crc32 differs for %r' % text[:24])
+
+    def test_pair_matches_binascii(self):
+        import binascii
+        for text in ['', 'a', '{"op":"hello"}',
+                     '{"op":"hello","args":{"client":"sydb","proto":1}}']:
+            ref = binascii.crc32(text) & 0xFFFFFFFF
+            self.assertEqual(proto.crc32_pair(text), ((ref >> 16) & 0xFFFF, ref & 0xFFFF))
+
+    def test_immune_to_signed_32bit_wrap(self):
+        """The phone's PyS60 wraps ints to signed 32 bits.
+
+        Re-run the table and the update loop with every intermediate folded
+        through that wrapping and require the same answer, which is what the
+        half-register implementation is for: the N79 rejected valid frames
+        until the CRC stopped using 32-bit intermediaries.
+        """
+        import random
+
+        def s32(value):
+            value &= 0xFFFFFFFF
+            return value - 0x100000000 if value & 0x80000000 else value
+
+        hi_rows, lo_rows = [], []
+        for i in range(256):
+            hi, lo = 0, i
+            for _ in range(8):
+                low_bit = s32(lo) & 1
+                carry = s32((s32(hi) & 1) << 15)
+                hi = s32(hi) >> 1
+                lo = s32(carry | (s32(lo) >> 1))
+                if low_bit:
+                    hi = s32(0xEDB8 ^ hi)
+                    lo = s32(0x8320 ^ lo)
+            hi_rows.append(hi)
+            lo_rows.append(lo)
+
+        rand = random.Random(99)
+        for length in [0, 1, 14, 51, 137, 300]:
+            text = ''.join(chr(rand.randint(0, 255)) for _ in range(length))
+            hi, lo = 0xFFFF, 0xFFFF
+            for ch in text:
+                k = s32(lo ^ ord(ch)) & 0xFF
+                hi, lo = (s32((s32(hi) >> 8) ^ hi_rows[k]),
+                          s32((((s32(hi) & 0xFF) << 8) | (s32(lo) >> 8)) ^ lo_rows[k]))
+            self.assertEqual((s32(hi ^ 0xFFFF), s32(lo ^ 0xFFFF)),
+                             proto.crc32_pair(text))
+
+    def test_known_value(self):
+        self.assertEqual(proto.crc32('{"op":"hello"}') & 0xFFFFFFFF, 0x4f11dbf1)
+        self.assertEqual(proto.crc32('{"op":"hello","args":{"client":"sydb","proto":1}}')
+                         & 0xFFFFFFFF, 0xe78c887e)
 
 
 class Framing(unittest.TestCase):
@@ -121,7 +214,8 @@ class HandlersTest(unittest.TestCase):
         self.assertEqual(result['proto'], 1)
         self.assertEqual(result['device']['model'], 'Nokia N79')
         self.assertIsNone(payload)
-        self.assertEqual(result['caps']['input']['state'], 'blocked')
+        self.assertEqual(result['caps']['input']['state'], 'ok')
+        self.assertTrue('select' in result['caps']['input']['keys'])
 
     def test_unknown_op(self):
         self.assertRaises(handlers.Unsupported, self.h.dispatch, 'rm.rf', {})
@@ -154,12 +248,61 @@ class HandlersTest(unittest.TestCase):
         self.assertEqual(len(data), result['size'])
         self.assertEqual(data[:2], '\xff\xd8')
 
+    def test_screen_frame(self):
+        result, data = self.h.dispatch('screen.frame', {'quality': 60})
+        self.assertEqual(result['quality'], 60)
+        self.assertEqual(len(data), result['size'])
+        self.assertEqual(data[:2], '\xff\xd8')
+
+    def test_screen_frame_shrinks_to_fit(self):
+        self.h.platform.jpeg_size = 70000
+        result, data = self.h.dispatch('screen.frame', {'quality': 80})
+        self.assertTrue(len(data) <= 65536)
+        self.assertTrue(result['quality'] < 50)
+
+    def test_screen_stream_settings(self):
+        result, data = self.h.dispatch('screen.stream', {'interval_ms': 100})
+        self.assertEqual(result['interval_ms'], 100)
+        self.assertEqual(result['quality'], handlers.DEFAULT_QUALITY)
+        self.assertEqual(data, None)
+
+    def test_input_key(self):
+        self.h.platform.keys = []
+        result, _ = self.h.dispatch('input.key', {'key': 'Select'})
+        self.assertEqual(result['scan'], 0xA7)
+        self.h.dispatch('input.key', {'key': '5', 'action': 'down'})
+        self.assertEqual(self.h.platform.keys, [(0xA7, 0), (0x35, 1)])
+        self.assertRaises(handlers.Unsupported, self.h.dispatch,
+                          'input.key', {'key': 'nope'})
+
+    def test_input_text(self):
+        self.h.platform.chars = []
+        result, _ = self.h.dispatch('input.text', {'text': u'hi'})
+        self.assertEqual(result['sent'], 2)
+        self.assertEqual(self.h.platform.chars, [104, 105])
+
     def test_mkdir_and_rm(self):
         folder = os.path.join(self.tmp, 'Data', 'Sub')
         self.h.dispatch('fs.mkdir', {'path': folder})
         self.assertTrue(os.path.isdir(folder))
         self.h.dispatch('fs.rm', {'path': folder})
         self.assertFalse(os.path.exists(folder))
+
+
+class UsbCapability(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, os.path.join(ROOT, 'phone', 'platforms'))
+        import s60v3
+        self.p = s60v3.S60v3Platform()
+
+    def test_unverified_before_start(self):
+        self.assertEqual(self.p.extra_capabilities()['usb']['state'], 'unverified')
+
+    def test_reports_relay_state(self):
+        self.p.usb_state = ('ok', 'relay started (sbusb.exe)')
+        usb = self.p.extra_capabilities()['usb']
+        self.assertEqual(usb['state'], 'ok')
+        self.assertTrue(usb['detail'].find('relay started') >= 0)
 
 
 if __name__ == '__main__':

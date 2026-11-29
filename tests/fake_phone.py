@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""A fake SymbianBridge phone.
+"""A fake SymbioLink phone.
 
 Implements the SB/1 server side over TCP against a local directory, so the PC
 client and the protocol can be tested (and developed) without the phone. It is
-also useful for trying symadb before building the SIS.
+also useful for trying sydb before building the SIS.
 
     python3 tests/fake_phone.py --root /tmp/phone --announce
-    python3 pc/symadb -s 127.0.0.1:47020 shell info
+    python3 pc/sydb -s 127.0.0.1:47020 shell info
 """
 
 import argparse
@@ -18,9 +18,16 @@ import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pc"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "phone", "devices"))
 
-from symbridge import proto  # noqa: E402
-from symbridge.transport import ANNOUNCE_MAGIC, ANNOUNCE_PORT, DEFAULT_PORT  # noqa: E402
+from symbiolink import proto  # noqa: E402
+from symbiolink.transport import ANNOUNCE_MAGIC, ANNOUNCE_PORT, DEFAULT_PORT  # noqa: E402
+from n79 import KEYS  # noqa: E402  (the same key table the phone uses)
+
+try:
+    from PIL import Image, ImageDraw
+except ImportError:  # frames fall back to TINY_JPEG
+    Image = None
 
 # A 1x1 white JPEG, so anything that writes the bytes out still opens.
 TINY_JPEG = bytes.fromhex(
@@ -38,7 +45,8 @@ TINY_JPEG = bytes.fromhex(
 
 CAPS = {
     "screen": {"state": "ok", "detail": "fake phone"},
-    "input": {"state": "unsupported", "detail": "fake phone: not implemented"},
+    "input": {"state": "ok", "detail": "fake phone: keys are logged",
+              "keys": sorted(KEYS), "text": True},
     "fs": {"state": "ok", "detail": "fake phone"},
     "apps": {"state": "unsupported", "detail": "fake phone: not implemented"},
 }
@@ -58,6 +66,11 @@ class FakePhone:
         self.thread = None
         self._stop = threading.Event()
         self.upload = None
+        self.keys = []           # (name, action) received, in order
+        self.texts = []          # input.text strings received
+        self.frame_no = 0
+        self._send_lock = threading.Lock()
+        self._stream = None      # threading.Event that stops the stream thread
 
     # ------------------------------------------------------------- lifecycle
     def local_path(self, remote):
@@ -129,11 +142,21 @@ class FakePhone:
             out.close()
 
     # ---------------------------------------------------------------- frames
+    def send_frame(self, ftype, seq, payload):
+        with self._send_lock:
+            self._conn.sendall(proto.pack(ftype, seq, payload))
+
     def send_json(self, ftype, seq, obj):
-        self._conn.sendall(proto.pack(ftype, seq, json.dumps(obj).encode("utf-8")))
+        self.send_frame(ftype, seq, json.dumps(obj).encode("utf-8"))
 
     def handle(self, conn):
         self._conn = conn
+        try:
+            self._handle(conn)
+        finally:
+            self._stop_stream()
+
+    def _handle(self, conn):
         while True:
             frame = proto.read_frame(conn)
             if frame.ftype == proto.TYPE_DATA:
@@ -249,11 +272,115 @@ class FakePhone:
         })
         self._conn.sendall(proto.pack(proto.TYPE_DATA, seq, TINY_JPEG))
 
+    # ----------------------------------------------------------- mirror ops
+    def make_frame(self, quality=50):
+        """A synthetic 240x320 phone screen that changes every call."""
+        self.frame_no += 1
+        if Image is None:
+            return TINY_JPEG
+        n = self.frame_no
+        img = Image.new("RGB", (240, 320), (16, 24, 48))
+        d = ImageDraw.Draw(img)
+        d.rectangle([0, 0, 239, 18], fill=(40, 60, 120))
+        d.text((4, 4), "Fake N79  frame %d" % n, fill=(255, 255, 255))
+        x = (n * 7) % 220
+        d.rectangle([x, 60, x + 20, 80], fill=(255, 200, 40))
+        d.ellipse([100, 120 + (n % 40), 140, 160 + (n % 40)], fill=(80, 200, 255))
+        last = ", ".join("%s/%s" % k for k in self.keys[-4:]) or "-"
+        d.text((4, 200), "keys: " + last, fill=(200, 255, 200))
+        if self.texts:
+            d.text((4, 216), "text: " + self.texts[-1][:30], fill=(200, 255, 200))
+        d.rectangle([0, 300, 239, 319], fill=(40, 60, 120))
+        d.text((4, 304), "Options", fill=(255, 255, 255))
+        d.text((196, 304), "Exit", fill=(255, 255, 255))
+        import io
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=quality)
+        return out.getvalue()
+
+    def _quality(self, args):
+        return max(10, min(95, int(args.get("quality") or 50)))
+
+    def op_screen_frame(self, seq, args):
+        q = self._quality(args)
+        blob = self.make_frame(q)
+        self.send_json(proto.TYPE_RES, seq, {
+            "ok": True, "mime": "image/jpeg", "width": 240, "height": 320,
+            "size": len(blob), "quality": q, "source": "fake",
+        })
+        self.send_frame(proto.TYPE_DATA, seq, blob)
+
+    def op_screen_stream(self, seq, args):
+        if self._stream is not None:
+            raise ValueError("a stream is already running")
+        q = self._quality(args)
+        interval = max(0, int(args.get("interval_ms") or 0))
+        max_frames = int(args.get("max_frames") or 0)
+        self.send_json(proto.TYPE_RES, seq, {
+            "ok": True, "mime": "image/jpeg", "quality": q, "interval_ms": interval,
+            "max_frames": max_frames, "source": "fake",
+        })
+        stop = threading.Event()
+        self._stream = stop
+        self._stream_count = 0
+
+        def run():
+            # ~15 fps unless the client asked for slower; a real N79 is slower.
+            delay = max(interval / 1000.0, 1 / 15.0)
+            try:
+                while not stop.is_set():
+                    self.send_frame(proto.TYPE_DATA, seq, self.make_frame(q))
+                    self._stream_count += 1
+                    if max_frames and self._stream_count >= max_frames:
+                        self._stream = None
+                        self.send_json(proto.TYPE_RES, seq, {
+                            "ok": True, "end": True, "frames": self._stream_count})
+                        return
+                    stop.wait(delay)
+            except OSError:
+                pass
+
+        self._stream_thread = threading.Thread(target=run, daemon=True)
+        self._stream_thread.start()
+
+    def _stop_stream(self):
+        stop, self._stream = self._stream, None
+        if stop is not None:
+            stop.set()
+            self._stream_thread.join(timeout=2)
+
+    def op_screen_stream_stop(self, seq, args):
+        running = self._stream is not None
+        self._stop_stream()
+        frames = getattr(self, "_stream_count", 0) if running else 0
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "frames": frames})
+
+    def op_input_key(self, seq, args):
+        name = str(args.get("key") or "").lower()
+        action = args.get("action") or "press"
+        if name not in KEYS:
+            raise ValueError("unknown key %r (known: %s)" % (name, ", ".join(sorted(KEYS))))
+        if action not in ("press", "down", "up"):
+            raise ValueError("unknown action %r (press, down, up)" % action)
+        scan, code = KEYS[name]
+        self.keys.append((name, action))
+        print("fake phone: key %s %s" % (name, action), flush=True)
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "key": name, "action": action,
+                                             "scan": scan, "code": code})
+
+    def op_input_text(self, seq, args):
+        text = args.get("text") or ""
+        if len(text) > 256:
+            raise ValueError("text too long (max 256 characters)")
+        self.texts.append(text)
+        print("fake phone: text %r" % text, flush=True)
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "sent": len(text)})
+
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="fake SymbianBridge phone")
+    parser = argparse.ArgumentParser(description="fake SymbioLink phone")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument("--root", default="/tmp/symbianbridge-fake")
+    parser.add_argument("--root", default="/tmp/symbiolink-fake")
     parser.add_argument("--announce", action="store_true", help="broadcast a UDP announcement")
     parser.add_argument("--announce-port", type=int, default=ANNOUNCE_PORT)
     args = parser.parse_args(argv)

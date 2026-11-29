@@ -1,9 +1,9 @@
 # Feasibility assessment
 
 Everything below was checked before the architecture was chosen. "Verified"
-means it was observed on this machine or in the vendor documentation; anything
-read off a specification is marked as such. Nothing here is a phone result
-unless it says so.
+means it was observed on this machine, on the N79, or in the vendor
+documentation; anything read off a specification is marked as such. A phone
+result is only claimed where it says so (N79, firmware 10.045, 0.3.5, 2026-11-29).
 
 ## 1. Toolchain
 
@@ -11,8 +11,8 @@ unless it says so.
 |---|---|
 | Compiler | `symbian-s60v3-toolchain/csl-gcc/bin/arm-none-symbianelf-gcc` (CodeSourcery GCCE 3.4.3), present and working |
 | SDK | S60 3.2 / Symbian OS 9.3 headers in `s60_32/epoc32/include` |
-| Build | `abld build gcce urel` produced `symbridge.pyd` (5,135 bytes) |
-| Packaging | ensymble `py2sis` produced `SymbianBridge.sis` (23,924 bytes) with the `.pyd` inside |
+| Build | `abld build gcce urel` produced `symbridge.pyd` (5,135 bytes) and `sbusb.exe` |
+| Packaging | ensymble `py2sis` produced `SymbioLink.sis` with the `.pyd` and `sbusb.exe` inside |
 | Python 2 | not in `$PATH`; the RetroSend checkout ships 2.7.15 at `retrosend/tools/mamba/py27/bin/python2` |
 
 Only the `gcce` target exists: `winscw` needs the Windows CodeWarrior compiler
@@ -28,9 +28,9 @@ Read from the PyS60 1.4.5 SDK shipped in the toolchain
 | Screen capture | `graphics.screenshot()` → `Image`, `Image.save(path)` | works without native code, format/quality limited |
 | Device info | `sysinfo` (battery, RAM, ROM, sw_version, imei, display) | `shell info`, `shell battery` need no native code |
 | Files | `os`, `open`, `os.listdir` | push/pull, `ls`, `mkdir`, `rm` |
-| Sockets | `socket` (TCP/UDP, callback API) | Wi-Fi transport; **no serial, no COM port** |
-| Process control | `e32.start_exe` | can start helper EXEs |
-| Key injection | **absent** | needs native `RWsSession::SimulateKeyEvent` |
+| Sockets | `socket` (TCP/UDP, callback API) | Wi-Fi transport; **no serial, no COM port** - the USB cable goes through `sbusb.exe` |
+| Process control | `e32.start_exe` | starts `sbusb.exe` and other helper EXEs |
+| Key injection | **absent** in PyS60 | added in 0.2.0 via `symbridge.pyd` (`SimulateRawEvent`, SwEvent); works on the N79 (0.3.5) |
 | App list / app kill | **absent** | needs native `RApaLsSession` / `TApaTask` |
 | Process list | **absent** | needs native `TFindProcess` |
 | SIS install | **absent** | needs the Software Install API, not public |
@@ -51,16 +51,15 @@ From the Symbian OS v9.3 "Component security policies by API" tables:
 `SwEvent` and `PowerMgmt` are **system capabilities**: a self-signed package
 that declares them is refused by a stock S60 3rd Edition installer
 ("requested application access not granted"). Options are a patched phone
-(Install Server RP+ / Open4All RP+, which this N79 has — see
+(Install Server RP+ / Open4All RP+, which this N79 has - see
 `symbian-unlock-guide`) or a developer certificate. This is the single biggest
-constraint on the project and it is why Phase 1 ships with only user-grantable
-capabilities.
+constraint on the project. With Open4All on the N79, key injection works.
 
 The `.pyd` rule matters too: a module loaded into the Python process must not
 require more capabilities than that process holds. `symbridge.pyd` therefore
 declares only `LocalServices NetworkServices ReadUserData WriteUserData
-UserEnvironment`, and features that need more will go into helper EXEs (the
-pattern RetroTele used for camera and codecs).
+UserEnvironment`, and features that need more go into helper EXEs. The key path
+goes through the app's own SwEvent, which is why the install needs Open4All.
 
 ## 4. Screen capture
 
@@ -68,13 +67,15 @@ pattern RetroTele used for camera and codecs).
 `w32std.h` and needs no capability. PyS60's `graphics.screenshot()` exists in
 the 1.4.5 resource files (`graphics.py` exposes it, `_graphics` implements it),
 so there are **two independent paths**: the native one for control and speed,
-the PyS60 one as a fallback. `symadb caps` reports which one is in use
+the PyS60 one as a fallback. `sydb caps` reports which one is in use
 (`ok` vs `degraded`).
 
-Frame size for this phone: 240x320 RGB16 = 153,600 raw bytes per frame. JPEG at
-quality ~60 should be 8-15 KB, but **no frame rate has been measured** - that is
-Phase 2 work and will be reported with numbers only when it has been measured on
-the phone.
+Frame size for this phone: 240x320 RGB16 = 153,600 raw bytes per frame.
+
+Measured on the N79 (0.3.5, quality 50): about 14-18 KB per JPEG frame, well
+under the 65536-byte cap. The stream runs at 8.8 fps over USB and 7.4 fps over
+Wi-Fi. The limit is the phone's JPEG encode, about 80 ms per frame, so the
+practical ceiling is about 10 fps. Quality 30 gives 9.0 and 8.9 fps.
 
 ## 5. Connectivity: Wi-Fi
 
@@ -91,6 +92,9 @@ device server is built on:
   learn who connected;
 - ~16 message slots in the socket server: keep one connection at a time.
 
+Verified on the N79 (0.3.5): connect, commands and file transfer over Wi-Fi TCP
+47020, at 124 KB/s push and 222 KB/s pull.
+
 ## 6. USB
 
 Observed on this machine with the N79 attached in **PC Suite** mode:
@@ -99,34 +103,44 @@ Observed on this machine with the N79 attached in **PC Suite** mode:
 Bus 001 Device 025: ID 0421:0187 Nokia Mobile Phones N79
   bDeviceClass 2 (Communications), bNumInterfaces 12
   interface 0 : class 255 (vendor specific), 3 endpoints
-  interface 1 : class 2/2 (CDC ACM, "Abstract modem")
+  interface 1 : class 2/2 (CDC ACM, "Abstract modem")   -> ttyACM0, the phone's AT modem
   interface 2 : class 10 (CDC Data)
-  interface 3 : class 2/2 (CDC ACM) ...
-/dev/ttyACM0          (root:uucp, 0660 - the user is not in uucp here)
-usbpn0                (Nokia USB packet network interface), state "down", no address
+  interface 3 : class 2/2 (CDC ACM) ...                 -> the second pair, protocol 255 (vendor)
 ```
 
-Reading: the cable does give a real serial endpoint and a real network
-interface, but they are owned by Nokia's PC Suite USB stack. There is no
-documented Symbian API that lets a normal application claim those endpoints, and
-PyS60 cannot open a COM port at all. Consequences:
+What is verified:
 
-1. **Wi-Fi TCP is the supported transport** in Phase 1.
-2. A USB transport needs either an IP interface the phone's own stack puts our
-   app on (`usbpn0` would make TCP work unchanged) or a native helper that opens
-   the serial port - neither is proven.
-3. Mass storage mode remains usable for copying the `.sis` to the card.
+1. The phone's own modem port (`ACM::0`, `/dev/ttyACM0`) is held by the phone:
+   opening it from the PC gives `KErrAccessDenied` (-21), and it echoes.
+   It is not used.
+2. The second CDC-ACM pair (interfaces 3/4) has `bInterfaceProtocol 255`
+   (vendor). Linux `cdc_acm` skips such interfaces, so
+   `pc/udev/70-symbiolink.rules` adds the Nokia id to `cdc_acm`'s `new_id`;
+   the port then appears as `/dev/ttyACM1`. The same rule grants the logged-in
+   user access (`uaccess`).
+3. On the phone, `sbusb.exe` (UID `0xE7A3D5F8`) opens `ACM::1` and relays the
+   bytes to the server on `127.0.0.1:47020`. It closes the TCP session when the
+   PC drops DTR. The stream is plain SB/1, so the protocol does not change.
+4. `sydb connect --usb` and `symcast --usb` auto-detect the port (pick
+   `ttyACM1` in 0.65 s).
 
-### Experiment matrix (to be filled on hardware)
+Measured over the cable: push 132 KB/s, pull 257 KB/s, request round trip median
+54 ms, stream 8.8 fps at quality 50.
+
+Reading: a Symbian application cannot open a COM port from PyS60, and the
+phone's own PC Suite endpoints are not ours. The vendor-protocol pair, however,
+is a free serial port that `sbusb.exe` can open natively. That is the route
+taken. The Nokia network interface (`usbpn0`) was not used.
+
+### Experiment matrix
 
 | USB mode | Expect | Result |
 |---|---|---|
-| PC Suite | `0421:0187`, `ttyACM0`, `usbpn0` down | **observed** (above) |
-| PC Suite, `usbpn0` brought up | phone gets 192.168.42.x, TCP reachable | not tested |
-| Mass storage | card visible as a block device | not tested |
+| PC Suite, `ACM::1` relay (`sbusb.exe`) | serial link to the server, `/dev/ttyACM1` after the udev rule | **verified on N79 (0.3.5)** |
+| PC Suite, `ACM::0` (modem) | held by the phone, `KErrAccessDenied` | **observed** |
+| PC Suite, `usbpn0` brought up | phone gets 192.168.42.x, TCP reachable | not tested; not needed by the relay |
+| Mass storage | card visible as a block device | not tested in 0.3.5 |
 | Media transfer | MTP only | not tested |
-
-Any transport decision waits for this table.
 
 ## 7. What this means for the architecture
 
@@ -134,15 +148,15 @@ Any transport decision waits for this table.
 |---|---|
 | PyS60 device server, not a pure native one | fastest path to a working, testable protocol; sockets, files and screenshots come free |
 | Native `.pyd` alongside it | only way to get capability reporting and a controllable capture path |
-| Helper-EXE pattern reserved for `SwEvent` features | a `.pyd` cannot hold more capabilities than the app; an EXE can be signed separately |
+| Helper-EXE pattern for the cable | `sbusb.exe` opens the vendor serial port and relays SB/1 to the server; it is a separate EXE with its own UID |
 | Capability table in every response | unsupported features must be visible, never silent |
-| Transport abstraction from day one | USB is unresolved; Wi-Fi must not leak into the protocol |
+| Transport abstraction from day one | Wi-Fi TCP and the USB serial relay carry the same bytes; the protocol does not know which one |
 | Device profiles + platform adapters as data | the N79 is the first device, not the only one |
 
 ## 8. Open questions
 
-- Does `CopyScreenToBitmap` succeed on this firmware from a self-signed app?
-  (Documented as unconstrained; must be seen to believe.)
-- How fast is a JPEG round trip end to end at 240x320? (Phase 2, measured only.)
-- Can `usbpn0` be brought up with an address the app can bind to?
-- Is there any public path to the Software Install API for `symadb install`?
+- Can `usbpn0` be brought up with an address the app can bind to? (Not needed
+  for the relay; left open.)
+- Is there any public path to the Software Install API for `sydb install`?
+- Does the USB relay work on other Nokia S60 3rd Edition handsets in PC Suite
+  mode? Only the N79 has been tried.

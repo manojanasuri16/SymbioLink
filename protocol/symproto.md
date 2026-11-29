@@ -1,6 +1,6 @@
 # SB/1 wire format
 
-Transport-agnostic byte stream protocol between `symadb`/`symscrcpy` (PC) and
+Transport-agnostic byte stream protocol between `sydb`/`symcast` (PC) and
 the phone's server. It carries no transport assumptions: anything that moves
 bytes can carry it. Command semantics are in [../docs/PROTOCOL.md](../docs/PROTOCOL.md).
 
@@ -47,9 +47,12 @@ The phone broadcasts a plain UTF-8 JSON datagram to `255.255.255.255:47021`
 every ~5 s:
 
 ```json
-{"magic": "symbianbridge", "proto": 1, "port": 47020,
- "name": "symbianbridge", "model": "Nokia N79"}
+{"magic": "symbiolink", "proto": 1, "port": 47020,
+ "name": "symbiolink", "model": "Nokia N79"}
 ```
+
+Phones before 0.4.0 (when the project was SymbianBridge) send
+`"magic": "symbianbridge"`; the PC accepts both values.
 
 The PC takes the phone's address from the datagram source. This direction is
 forced by PyS60: `accept()` cannot report a peer address, so the phone cannot
@@ -60,7 +63,7 @@ learn who connected and the PC must not wait to be told.
 A `hello` exchange, bytes on the wire:
 
 ```
-REQ  [53 42 01 00 | 00 00 00 01 | 00 00 00 1a | crc32…] {"op":"hello","args":{"client":"symadb","proto":1}}
+REQ  [53 42 01 00 | 00 00 00 01 | 00 00 00 1a | crc32…] {"op":"hello","args":{"client":"sydb","proto":1}}
 RES  [53 42 01 01 | 00 00 00 01 | 00 00 00 d2 | crc32…] {"ok":true,"proto":1,"server":"…","device":{…},"caps":{…}}
 ```
 
@@ -72,7 +75,7 @@ Reproduce one by hand:
 ```sh
 python3 - <<'PY'
 import sys; sys.path.insert(0, "pc")
-from symbridge import proto
+from symbiolink import proto
 raw = proto.pack_json(proto.TYPE_REQ, 1, {"op": "hello", "args": {"client": "manual"}})
 print(raw.hex())
 PY

@@ -7,8 +7,20 @@
 # TYPE_ERR frame instead of failing silently.
 
 import os
+import time
 
 UPLOAD_CHUNK_LIMIT = 65536
+FRAME_LIMIT = 65536          # one SB/1 payload: a stream frame is one DATA frame
+DEFAULT_QUALITY = 50
+MIN_QUALITY = 10
+
+try:
+    import n79
+    KEYS = n79.KEYS
+except Exception:
+    KEYS = {}
+
+KEY_ACTIONS = {'press': 0, 'down': 1, 'up': 2}
 
 
 class Unsupported(Exception):
@@ -27,12 +39,12 @@ class Handlers(object):
         self.platform = platform
         self.server_version = server_version
         self.upload = None   # dict(fh, got, path, want)
+        self.foreground = 1  # updated by the app's focus callback
 
     # ------------------------------------------------------------------ meta
     def caps(self, args):
         caps = {'screen': self.platform.screen_capability(),
-                'input': {'state': 'blocked',
-                          'detail': 'needs SwEvent: native helper, Phase 3'},
+                'input': self._input_capability(),
                 'apps': {'state': 'blocked',
                          'detail': 'needs a native helper (RApaLsSession), Phase 4'},
                 'processes': {'state': 'blocked',
@@ -43,6 +55,20 @@ class Handlers(object):
                 'battery': self.platform.battery_capability()}
         caps.update(self.platform.extra_capabilities())
         return {'caps': caps}, None
+
+    def _input_capability(self):
+        try:
+            cap = self.platform.input_capability()
+        except Exception, e:
+            cap = {'state': 'unsupported', 'detail': str(e)}
+        cap['keys'] = self.key_names()
+        cap['text'] = cap.get('state') == 'ok'
+        return cap
+
+    def key_names(self):
+        names = KEYS.keys()
+        names.sort()
+        return names
 
     def hello(self, args):
         info = self.platform.info()
@@ -130,7 +156,7 @@ class Handlers(object):
     # ---------------------------------------------------------------- screen
     def screen_capture(self, args):
         image, width, height = self.platform.screen_image()
-        path = self.platform.temp_path('symbridge_cap.jpg')
+        path = self.platform.temp_path('symbiolink_cap.jpg')
         try:
             image.save(path)
         except Exception, e:
@@ -148,9 +174,94 @@ class Handlers(object):
                  'height': height, 'size': len(data),
                  'source': self.platform.screen_source()}, data)
 
+    def _quality(self, args):
+        try:
+            q = int(args.get('quality') or DEFAULT_QUALITY)
+        except:
+            q = DEFAULT_QUALITY
+        if q < MIN_QUALITY:
+            q = MIN_QUALITY
+        if q > 95:
+            q = 95
+        return q
+
+    def encode_frame(self, quality):
+        """(jpeg, width, height, quality_used); always <= FRAME_LIMIT bytes."""
+        q = quality
+        while 1:
+            data, width, height = self.platform.screen_jpeg(q)
+            if len(data) <= FRAME_LIMIT:
+                return data, width, height, q
+            if q <= MIN_QUALITY:
+                raise Unsupported('frame too large (%d bytes) even at quality %d'
+                                  % (len(data), q))
+            q = q - 20
+            if q < MIN_QUALITY:
+                q = MIN_QUALITY
+
+    def screen_frame(self, args):
+        data, width, height, q = self.encode_frame(self._quality(args))
+        return ({'ok': True, 'mime': 'image/jpeg', 'width': width,
+                 'height': height, 'size': len(data), 'quality': q,
+                 'source': self.platform.screen_source()}, data)
+
+    def screen_stream(self, args):
+        """Validates the stream settings; the server runs the stream itself."""
+        try:
+            interval = int(args.get('interval_ms') or 0)
+        except:
+            interval = 0
+        if interval < 0:
+            interval = 0
+        try:
+            max_frames = int(args.get('max_frames') or 0)
+        except:
+            max_frames = 0
+        return ({'ok': True, 'mime': 'image/jpeg', 'quality': self._quality(args),
+                 'interval_ms': interval, 'max_frames': max_frames,
+                 'source': self.platform.screen_source()}, None)
+
+    # ----------------------------------------------------------------- input
+    def input_key(self, args):
+        name = str(args.get('key') or '').lower()
+        if not KEYS.has_key(name):
+            raise Unsupported('unknown key %r (known: %s)' %
+                              (name, ', '.join(self.key_names())))
+        action = str(args.get('action') or 'press')
+        if not KEY_ACTIONS.has_key(action):
+            raise Unsupported('unknown action %r (press, down, up)' % action)
+        scan, code = KEYS[name]
+        # Only when the bridge itself is on screen (End would close it);
+        # otherwise End must keep its normal meaning (clear dialer, hang up).
+        # If the native check is unavailable, assume foreground (safe side).
+        fg = None
+        if name == 'end' and action != 'up':
+            try:
+                fg = self.platform.is_foreground()
+            except:
+                fg = None
+        if name == 'end' and action != 'up' and fg != 0:
+            # End closes the foreground app on S60; open the menu first so the
+            # bridge keeps running in the background.
+            mscan = KEYS['menu'][0]
+            self.platform.inject_key(mscan, KEY_ACTIONS['press'])
+            time.sleep(0.8)
+        self.platform.inject_key(scan, KEY_ACTIONS[action])
+        return {'ok': True, 'key': name, 'action': action, 'scan': scan,
+                'code': code}, None
+
+    def input_text(self, args):
+        text = args.get('text') or u''
+        if len(text) > 256:
+            raise Unsupported('text too long (max 256 characters)')
+        for ch in text:
+            self.platform.send_char(ord(ch))
+        return {'ok': True, 'sent': len(text)}, None
+
     # -------------------------------------------------------------- dispatch
     OPS = ('caps', 'hello', 'info', 'battery', 'fs.list', 'fs.read', 'fs.write',
-           'fs.write.end', 'fs.mkdir', 'fs.rm', 'screen.capture')
+           'fs.write.end', 'fs.mkdir', 'fs.rm', 'screen.capture', 'screen.frame',
+           'screen.stream', 'input.key', 'input.text')
 
     def dispatch(self, op, args):
         if op not in self.OPS:

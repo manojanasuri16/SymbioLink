@@ -10,6 +10,7 @@
 # Python 2.2 / PyS60 1.4.5.
 
 import os
+import time
 import sys
 
 
@@ -26,6 +27,7 @@ class S60v3Platform(object):
         self.native = None
         self.native_error = None
         self._screen_reason = None
+        self._image = None           # reused capture bitmap (no per-frame alloc)
         try:
             import symbridge          # the native module, phone/native/symbridge
             self.native = symbridge
@@ -43,7 +45,8 @@ class S60v3Platform(object):
             'model': facts.get('model') or self.device and self.device.model or 'Symbian',
             'platform': 'S60 3rd Edition',
             'os_version': self._sysinfo('sw_version'),
-            'imei_present': bool(self._sysinfo('imei')),
+            # sysinfo.imei() waits on CTelephony; inside a socket callback it
+            # can block the app (0.1.7/0.2.0 hello hang), so it is not called.
             'screen': {'width': int(facts.get('display_w') or 0),
                        'height': int(facts.get('display_h') or 0),
                        'touch': False},
@@ -111,7 +114,10 @@ class S60v3Platform(object):
         if self.native is not None:
             try:
                 width, height = self.native.screen_size()
-                image = graphics.Image.new((width, height), 'RGB16')
+                image = self._image
+                if image is None or image.size != (width, height):
+                    image = graphics.Image.new((width, height), 'RGB16')
+                    self._image = image
                 rc = self.native.capture(image)
                 if rc == 0:
                     return image, width, height
@@ -121,9 +127,76 @@ class S60v3Platform(object):
         image = graphics.screenshot()
         return image, image.size[0], image.size[1]
 
+    def screen_jpeg(self, quality):
+        """Capture and JPEG-encode the screen: (bytes, width, height).
+
+        The encode is PyS60's Image.save (ICL, synchronous) into a file on the
+        RAM drive D: when it exists, which is the cheapest place to write.
+        """
+        t0 = time.clock()
+        image, width, height = self.screen_image()
+        self.last_capture_s = time.clock() - t0
+        path = self.temp_path('symbiolink_frame.jpg')
+        image.save(path, quality=quality)
+        fh = open(path, 'rb')
+        try:
+            data = fh.read()
+        finally:
+            fh.close()
+        return data, width, height
+
+    # ------------------------------------------------------------------ input
+    def input_capability(self):
+        if self.native is None:
+            return {'state': 'unsupported',
+                    'detail': 'symbridge.pyd not loaded (%s)' % self.native_error}
+        if not hasattr(self.native, 'inject_key'):
+            return {'state': 'unsupported', 'detail': 'symbridge.pyd too old'}
+        try:
+            caps = self.native.capabilities()
+        except Exception:
+            caps = ()
+        if 'SwEvent' not in caps:
+            return {'state': 'blocked',
+                    'detail': 'process lacks SwEvent (reinstall the SIS on an '
+                              'Open4All phone)'}
+        return {'state': 'ok', 'detail': 'SimulateRawEvent via symbridge.pyd'}
+
+    def is_foreground(self):
+        """1/0 from the native module, None when it cannot tell."""
+        try:
+            r = self.native.is_foreground()
+        except:
+            return None
+        if r < 0:
+            return None
+        return r
+
+    def keep_awake(self):
+        try:
+            import e32
+            e32.reset_inactivity()
+        except:
+            pass
+
+    def inject_key(self, scan, action):
+        if self.native is None:
+            raise Unsupported('key injection needs symbridge.pyd')
+        self.keep_awake()
+        rc = self.native.inject_key(scan, action)
+        if rc != 0:
+            raise Unsupported('inject_key failed rc=%d' % rc)
+
+    def send_char(self, code):
+        if self.native is None:
+            raise Unsupported('text input needs symbridge.pyd')
+        rc = self.native.send_char(code)
+        if rc != 0:
+            raise Unsupported('send_char failed rc=%d' % rc)
+
     # -------------------------------------------------------------------- misc
     def temp_path(self, name):
-        for drive in ['C:\\Data\\', 'E:\\', 'C:\\']:
+        for drive in ['D:\\', 'C:\\Data\\', 'E:\\', 'C:\\']:
             try:
                 if os.path.isdir(drive):
                     return drive + name
@@ -132,9 +205,11 @@ class S60v3Platform(object):
         return name
 
     def extra_capabilities(self):
+        usb = getattr(self, 'usb_state', None)
+        if usb is None:
+            usb = ('unverified', 'sbusb.exe relay not started')
         return {'transport': {'state': 'ok', 'detail': 'TCP over Wi-Fi'},
-                'usb': {'state': 'unverified',
-                        'detail': 'PyS60 has TCP/UDP only; see docs/FEASIBILITY.md'}}
+                'usb': {'state': usb[0], 'detail': usb[1]}}
 
     def _sysinfo(self, name):
         try:

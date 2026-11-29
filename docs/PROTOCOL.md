@@ -25,18 +25,18 @@ PC                                            phone
 ### `hello`
 
 ```json
-{"ok": true, "proto": 1, "server": "symbianbridge 0.1.0",
+{"ok": true, "proto": 1, "server": "symbiolink 0.3.5",
  "device": {...}, "caps": {...}}
 ```
 
 `device` is the same object `info` returns; `caps` is the same object `caps`
-returns. Sent by `symadb connect` and by every `Device.connect()`.
+returns. Sent by `sydb connect` and by every `Device.connect()`.
 
 ### `caps`
 
 ```json
 {"caps": {"screen": {"state": "ok", "detail": "CWsScreenDevice via symbridge.pyd"},
-          "input":  {"state": "blocked", "detail": "needs SwEvent: native helper, Phase 3"},
+          "input":  {"state": "blocked", "detail": "process lacks SwEvent (reinstall the SIS on an Open4All phone)"},
           ...}}
 ```
 
@@ -108,6 +108,55 @@ Response:
 followed by the JPEG bytes as `DATA` frames. `source` is `native` when
 `symbridge.pyd` did the capture, `pys60` when the fallback was used.
 
+### `screen.frame` (0.2.0)
+
+Request `{"quality": 50}` (optional, clamped 10-95, default 50). Response:
+
+```json
+{"ok": true, "mime": "image/jpeg", "width": 240, "height": 320,
+ "size": 15000, "quality": 50, "source": "native"}
+```
+
+followed by exactly one `DATA` frame (same seq) holding the whole JPEG. A frame
+is always <= 65536 bytes: if the encode is larger the phone re-encodes at
+quality - 20 (down to 10) and reports the quality it used.
+
+### `screen.stream` / `screen.stream.stop` (0.2.0)
+
+Request `{"quality": 50, "interval_ms": 0, "max_frames": 0}` (all optional;
+`interval_ms` = minimum gap between frames, 0 = as fast as possible;
+`max_frames` 0 = unlimited). The phone answers with `RES`
+`{"ok": true, "mime": "image/jpeg", "quality": 50, "interval_ms": 0,
+"max_frames": 0, "source": "native"}` and then pushes frames: each is one
+`DATA` frame with the stream request's seq containing one complete JPEG.
+The next frame is captured only after the previous one has been fully
+written, so a slow link lowers the frame rate instead of queueing.
+
+The client may send other requests while streaming (e.g. `input.key`); their
+`RES` frames interleave with the stream's `DATA` frames and are told apart by
+seq. Stop with `screen.stream.stop` (no args): reply `{"ok": true, "frames": n}`
+on the stop request's seq; no stream `DATA` follows that reply. With
+`max_frames` the phone ends on its own with a `RES` on the stream's seq:
+`{"ok": true, "end": true, "frames": n}`. A capture failure ends the stream
+with an `ERR` on the stream's seq. Only one stream at a time
+(`a stream is already running`). Disconnecting stops the stream.
+
+### `input.key` (0.2.0)
+
+Request `{"key": "select", "action": "press"}`. `action` is `press` (down+up,
+default), `down` or `up`. Key names (case-insensitive): `up down left right
+select lsk rsk call end menu clear backspace 0-9 star hash`; the list is also in
+`caps.input.keys`. Response `{"ok": true, "key": "select", "action": "press",
+"scan": 167, "code": 63557}`. Injection is `RWsSession::SimulateRawEvent` with the
+scan code (needs SwEvent), so it goes to whichever app is in the foreground.
+
+### `input.text` (0.2.0)
+
+Request `{"text": "hello"}` (max 256 characters) → `{"ok": true, "sent": 5}`.
+Each character is sent as a key event with that character code
+(`RWsSession::SimulateKeyEvent`), which editors accept directly; it is not
+multi-tap.
+
 ## Errors the client can expect
 
 | Error text | Cause |
@@ -116,7 +165,8 @@ followed by the JPEG bytes as `DATA` frames. `source` is `native` when
 | `no upload in progress` | `DATA` frame or `fs.write.end` without `fs.write` |
 | `size mismatch: got N want M` | truncated or over-long upload |
 | `listen failed: …` | the phone could not bind port 47020 |
-| `needs SwEvent: native helper, Phase 3` | capability is blocked, by design |
+| `unknown key '…' (known: …)` | `input.key` name not in the device key table |
+| `key injection needs symbridge.pyd` | the native module did not load |
 
 ## Versioning
 
@@ -124,3 +174,24 @@ followed by the JPEG bytes as `DATA` frames. `source` is `native` when
 the server rejects frames with another version instead of guessing. Adding new
 ops is not a version bump - clients discover them with `caps` and fall back to
 an error message.
+
+## USB cable transport (0.3.0, verified on N79 in 0.3.5)
+
+SB/1 is unchanged over the cable: the same byte stream as Wi-Fi TCP, with no
+extra framing. On the phone, `sbusb.exe` (UID 0xE7A3D5F8, started automatically
+at app launch; menu "Start USB relay" restarts it) opens the first free USB
+CDC-ACM port (`ACM::0` is held by the modem, so in practice `ACM::1`) and relays it byte for byte to the server on
+`127.0.0.1:47020`. The phone must be in PC Suite mode. The phone's own modem
+port (`ACM::0`) is held by the phone, so in practice `ACM::1` is the one that
+opens. The TCP session opens on the first serial bytes and closes when the PC
+drops DTR/RTS (closing the tty) or the server drops it. Log:
+`E:\symbiolink_usb_log.txt` (else `C:\Data\symbiolink_usb_log.txt`).
+
+On the PC, `SerialTransport` opens the `/dev/ttyACM*` whose USB parent has
+idVendor 0421 (raw mode, stdlib only), probing each with `hello` when there
+are several: `sydb connect --usb [DEV]`, `sydb -s usb ...`,
+`sydb -s usb:/dev/ttyACM1 ...`, `symcast --usb [DEV]`.
+
+Linux needs `pc/udev/70-symbiolink.rules`. It makes `cdc_acm` bind the
+vendor-protocol port (so it appears as `/dev/ttyACM1`) and grants the logged-in
+user access. Without it no serial port is found.

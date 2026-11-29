@@ -2,67 +2,109 @@
 
 Three states, and nothing moves up a row without evidence in the right column.
 
-- **Completed** - done here, and the evidence is reproducible from this repo.
+- **Completed** - done here, and the evidence is reproducible from this repo on a PC, or was observed on the N79 and is recorded below.
 - **Pending** - implemented or designed, not yet proven on the phone.
 - **Blocked** - cannot be done with the current capabilities or APIs.
 
-Last updated: 2026-11-26.
+Version 0.3.5. Last updated: 2026-11-29. Phone results were observed on a Nokia
+N79, firmware 10.045 (RM-348), server 0.3.5, on 2026-11-29.
 
-## Completed (reproducible on a PC)
+## Completed
+
+### Reproducible on a PC
 
 | Item | Evidence |
 |---|---|
 | SB/1 framing, PC side | `python3 tests/test_proto.py` - 14 tests pass |
-| SB/1 framing, phone side (pure-Python CRC32, no `struct`) | `python2 tests/test_phone_server.py` - 14 tests pass |
-| `symadb`: devices, connect, disconnect, caps, shell info/battery/ls, push, pull, screencap | CLI tests above run the real executable against the fake phone |
+| SB/1 framing, phone side (pure-Python CRC32, no `struct`) | `python2 tests/test_phone_server.py` - 23 tests pass |
+| `sydb`: devices, connect, disconnect, caps, shell info/battery/ls, push, pull, screencap | CLI tests above run the real executable against the fake phone |
 | Fake phone for development (`tests/fake_phone.py`) | used by every test above |
 | Device command handlers with capability reporting | `test_phone_server.py` (`handlers.Handlers` against a fake platform) |
+| `symcast` viewer, offline (PyQt5) | `tests/test_symcast.py` OK; `pc/symcast --fake` receives frames, and the keys it sends are logged by the fake phone |
 | Python 2.2 syntax compliance | `sh scripts/check_py22.sh` → `Python 2.2 check: OK` |
-| Native `symbridge.pyd` compiles | `sh scripts/build_native.sh` → 5,135 bytes, GCCE 3.4.3 |
-| `.sis` packaging with the native module inside | `sh scripts/build_sis.sh` → `dist/SymbianBridge.sis`, 23,924 bytes |
+| Native `symbridge.pyd` and `sbusb.exe` compile | `sh scripts/build_native.sh` (`.pyd` measured at 5,135 bytes for the Phase 1 build, GCCE 3.4.3) |
+| `.sis` packaging with the native module inside | `sh scripts/build_sis.sh` → `dist/SymbioLink.sis` (23,924 bytes for the Phase 1 build) |
 | UDP discovery (PC side) | exercised by `Device`/CLI tests, announcement format in `protocol/symproto.md` |
-| USB enumeration in PC Suite mode | `lsusb` on this machine: `0421:0187`, 12 interfaces, vendor-specific channel + CDC-ACM pairs, `usbpn0` down |
+| USB enumeration in PC Suite mode | `lsusb`: `0421:0187`, 12 interfaces, vendor-specific channel + CDC-ACM pairs |
+
+### Observed on the N79 (2026-11-29, server 0.3.5)
+
+| Item | Evidence |
+|---|---|
+| Connect, hello, caps, info, battery over Wi-Fi (192.168.x, TCP 47020) | `sydb connect` / `caps` / `shell info` / `shell battery` on the phone |
+| Connect, hello, caps, info, battery over USB | same commands with `connect --usb` (`/dev/ttyACM1`, found in 0.65 s) |
+| Install `SymbioLink.sis` on the N79 | installed from Files; the app starts and shows its status screen |
+| Server starts and binds 47020 | app screen shows listening; the PC connects |
+| USB relay (`sbusb.exe`, UID `0xE7A3D5F8`) | opens `ACM::1` and relays to `127.0.0.1:47020`; the TCP session closes when the PC drops DTR |
+| USB in PC Suite mode, PC side | `pc/udev/70-symbiolink.rules` gives `/dev/ttyACM1` with user access; `sydb`/`symcast --usb` pick it |
+| Switching USB and Wi-Fi | a new client replaces a stale one, both ways |
+| Push and pull, `ls`, `mkdir`, `rm` | 100 KB round trip byte-identical |
+| SIS pushed over the bridge and installed | install confirmed on the phone UI (the install itself is not silent) |
+| Live stream (`screen.stream`) frame rate, quality 50 | 8.8 fps USB, 7.4 fps Wi-Fi (quality 30: 9.0 and 8.9) |
+| JPEG size per frame | about 14-18 KB at quality 50, well under the 65536-byte cap |
+| Per-frame cost | JPEG encode about 80 ms per frame on the phone; this is the limit (about 10 fps) |
+| Transfer speed | push 132 KB/s USB, 124 KB/s Wi-Fi; pull 257 KB/s USB, 222 KB/s Wi-Fi |
+| Request round trip | median 54 ms USB, 56 ms Wi-Fi |
+| Keys on screen, `symcast` keyboard and clickable keypad | arrows/d-pad, select (Enter/Space/OK), LSK (F1), RSK (F2/Esc), Call (F3, opens dialled numbers), End (F4), Menu (F5), 0-9, star, hash, clear (Backspace/C), `input.text` (Ctrl+T), Ctrl+S screenshot, H help, Ctrl+R reconnect |
+| End key does not close the bridge | if the bridge is in front, End opens Menu first |
+| `star` (0x2A) and `menu` (0xB4) scan codes | pressed on the phone; the expected effect is seen |
+| Keys while the display is off | the server keeps the display on while a client is connected (`e32.reset_inactivity`) |
+
+Bugs found on the phone and fixed in this release:
+
+- unicode payload crash in `proto.pack` (0.1.7 hello hang);
+- pure-Python CRC32 was the throughput limit; native `symbridge.crc32` is 8x faster;
+- recv was only re-armed on the 0.4 s tick;
+- End key closed the bridge;
+- stream died with "Image object busy"; the capture now retries and the viewer restarts the stream;
+- keys were lost while the display was off.
 
 ## Pending (needs the phone)
 
+Everything in this table is implemented or designed. None of it has been run on
+the N79 yet, or the 0.3.5 run did not record it.
+
 | Item | Why it is pending | How it will be closed |
 |---|---|---|
-| Install `SymbianBridge.sis` on the N79 | package built, not installed | copy to card, install from Files |
-| Server starts and binds 47020 | needs a running install | app screen shows `listening` |
-| First handshake over Wi-Fi | needs the above | `pc/symadb devices --discover`, then `connect` |
-| `shell info` / `shell battery` on hardware | needs the above | paste real output into this file |
-| `screencap` from the device | needs the above | save a JPEG, check it is 240x320 |
-| Native capture path (`source: native`) | `.pyd` never loaded on hardware | `symadb caps` shows `ok` + `source: native` |
-| `push` / `pull` of a real file | needs the above | transfer a file both ways |
-| Announcement received by the PC | needs phone Wi-Fi + running app | `symadb devices --discover` |
-| Measure per-frame cost | Phase 2 | report measured numbers only |
+| `screencap` from the device (`sydb screencap`) | not recorded in the 0.3.5 run | save a JPEG, check it is 240x320 |
+| `screen.frame` (single frame) | the stream path is proven; the single-frame request is not recorded | frame received, 240x320 JPEG |
+| Native capture path (`source: native`) | the stream runs on the phone; the `source` reported by `caps` was not recorded | `sydb caps` shows `ok` + `source: native` |
+| Announcement received by the PC (`devices --discover`) | not recorded in the 0.3.5 run | `sydb devices --discover` lists the phone |
+| `symcast --discover` | not recorded | discovery finds the phone |
+| `symcast --record` | needs ffmpeg and a run | MJPEG AVI plays back |
+| `D:\` writable from the server | not recorded | write a test file to the card |
+| `Image.save` quality argument | quality 30 and 50 give different fps, sizes not recorded | confirm the quality value changes the output size |
+| Input poll lag | measured at about 0.4 s in an earlier run | re-measure with the stream running |
 
 ## Blocked
 
 | Item | Blocked on |
 |---|---|
-| Key injection (`symadb input key …`, `symscrcpy` keyboard) | `SwEvent` system capability: native helper + patched phone (Open4All) or developer certificate |
-| Touch injection (S60 5th Edition / Symbian^3) | same as above, plus a device with a touchscreen |
+| Touch injection (S60 5th Edition / Symbian^3) | a device with a touchscreen; the same `SwEvent` route as key injection |
 | Process listing (`shell ps`) | native helper using `TFindProcess` |
 | App list / launch / kill (`apps`, `shell am`) | native helper using `RApaLsSession` (list/start need no capability; kill needs `PowerMgmt`) |
-| `symadb install` / `uninstall` | no public Software Install API; the installer UI is the only documented route |
-| USB transport | the CDC-ACM port and `usbpn0` belong to Nokia's PC Suite USB stack; no documented way for an app to claim them |
+| `sydb install` / `uninstall` | no public Software Install API; the installer UI is the only documented route |
+| Silent SIS install from the bridge | the same; installs are confirmed on the phone |
 | Install to a different drive than Python for S60 | needs an `rscfix` helper built for this app id (RetroSend/RetroTorch have one; not ported yet) |
 
 ## Not started (later phases)
 
 | Phase | Content |
 |---|---|
-| 2 | `symscrcpy` viewer (PyQt5 on the PC), live frames, fps/latency measurement, recording through ffmpeg |
-| 3 | remote control: `swinput.exe` helper, N79 key map, virtual keypad, touch profiles |
 | 4 | app/process management, logs, `reboot`, SIS install |
-| 5 | reconnection, connection management, polished CLIs |
+| 5 | connection management and polished CLIs (Ctrl+R reconnect is done) |
 | 6 | S60 3rd FP1, S60 5th Edition, Symbian^3 adapters and device profiles |
+
+Phases 2 and 3 are done for the N79 (keys and stream); touch is blocked.
 
 ## Known limitations
 
-- One client at a time; no authentication; no TLS. Local networks only.
+- One client at a time; no authentication; no TLS. Local networks and the USB cable only.
 - The phone cannot report who connected, so discovery runs phone → PC.
-- `symadb caps` states are per device and per build: a phone without
+- Stream capped at about 10 fps by the phone's JPEG encode.
+- Keypad autolock blocks injected keys until the phone is unlocked (LSK then `*`).
+- No process or app list yet.
+- `sydb caps` states are per device and per build: a phone without
   `symbridge.pyd` reports `degraded` for screen capture.
-- No measured performance figures exist yet. None are published.
+- `input` reports `ok` only when the running process holds `SwEvent`; a
+  self-signed install on a stock phone reports `blocked`.

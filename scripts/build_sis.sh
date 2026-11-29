@@ -1,8 +1,8 @@
 #!/bin/sh
-# Packages the device side into dist/SymbianBridge.sis.
+# Packages the device side into dist/SymbioLink.sis.
 #
 #   sh scripts/build_native.sh      # optional: the native symbridge.pyd
-#   sh scripts/build_sis.sh         # -> dist/SymbianBridge.sis
+#   sh scripts/build_sis.sh         # -> dist/SymbioLink.sis
 #
 # Needs Python 2 for ensymble (PyS60 apps are packaged by a Python 2 tool). By
 # default it uses the interpreter that ships with the RetroSend checkout next
@@ -23,14 +23,14 @@ ENSYMBLE=${ENSYMBLE:-$SIBLING/retrosend/tools/ensymble/src/ensymble.py}
 CHECKER=${CHECKER:-$SIBLING/retrosend/pys60/tools/check_py22.py}
 
 UID_APP=0xE7A3D601
-VERSION=$(sed -n "s/^VERSION = 'symbianbridge \([0-9.]*\)'.*/\1/p" \
+VERSION=$(sed -n "s/^VERSION = 'symbiolink \([0-9.]*\)'.*/\1/p" \
     "$ROOT/phone/server/sbserver.py" | head -1)
 [ -n "$VERSION" ] || { echo "VERSION not found in phone/server/sbserver.py" >&2; exit 1; }
 
 [ -x "$PY2" ] || { echo "no Python 2 at $PY2 (set PY2=...)" >&2; exit 1; }
 [ -f "$ENSYMBLE" ] || { echo "no ensymble at $ENSYMBLE (set ENSYMBLE=...)" >&2; exit 1; }
 
-echo "building SymbianBridge $VERSION"
+echo "building SymbioLink $VERSION"
 mkdir -p "$ROOT/build/app" "$ROOT/dist" "$ROOT/cert"
 rm -rf "$ROOT/build/app"
 mkdir -p "$ROOT/build/app"
@@ -59,33 +59,41 @@ else
     echo "note: no symbridge.pyd (run scripts/build_native.sh); the app falls back"
     echo "      to PyS60 graphics.screenshot() and reports no capability list"
 fi
-
-if [ ! -f "$ROOT/cert/symbianbridge_key.pem" ]; then
-    openssl req -x509 -newkey rsa:1024 -sha1 -nodes \
-        -not_before 20080101000000Z -not_after 20371231000000Z \
-        -subj "/CN=SymbianBridge/O=SymbianBridge" \
-        -keyout "$ROOT/cert/symbianbridge_key.pem" \
-        -out "$ROOT/cert/symbianbridge_cert.pem"
-    openssl rsa -in "$ROOT/cert/symbianbridge_key.pem" -traditional \
-        -out "$ROOT/cert/symbianbridge_key.pem" 2>/dev/null
+if [ -f "$ROOT/phone/native/out/sbusb.exe" ]; then
+    mkdir -p "$ROOT/build/app/extras/sys/bin"
+    cp "$ROOT/phone/native/out/sbusb.exe" "$ROOT/build/app/extras/sys/bin/"
+    EXTRAS="--extrasdir=extras"
+    echo "including sbusb.exe (USB cable relay, UID 0xE7A3D5F8)"
+else
+    echo "note: no sbusb.exe (run scripts/build_native.sh); no USB cable transport"
 fi
 
-# Capabilities: Phase 1 needs only the user-grantable set, so the package
-# installs on a stock phone too. Key injection (Phase 3) will add SwEvent, which
-# needs a patched phone or a developer certificate.
+if [ ! -f "$ROOT/cert/symbiolink_key.pem" ]; then
+    openssl req -x509 -newkey rsa:1024 -sha1 -nodes \
+        -not_before 20080101000000Z -not_after 20371231000000Z \
+        -subj "/CN=SymbioLink/O=SymbioLink" \
+        -keyout "$ROOT/cert/symbiolink_key.pem" \
+        -out "$ROOT/cert/symbiolink_cert.pem"
+    openssl rsa -in "$ROOT/cert/symbiolink_key.pem" -traditional \
+        -out "$ROOT/cert/symbiolink_key.pem" 2>/dev/null
+fi
+
+# Capabilities: the user-grantable set plus SwEvent for key injection
+# (symbridge.pyd inject_key). SwEvent is a system capability: self-signed it
+# installs only on a patched (Open4All) phone or with a developer certificate.
 "$PY2" "$ENSYMBLE" py2sis \
     --uid=$UID_APP \
-    --appname=SymbianBridge \
+    --appname=SymbioLink \
     --version="$VERSION" \
-    --caption=SymbianBridge \
-    --shortcaption=SymBrdg \
-    --vendor=SymbianBridge \
-    --caps=NetworkServices+LocalServices+ReadUserData+WriteUserData+UserEnvironment \
+    --caption=SymbioLink \
+    --shortcaption=SymLink \
+    --vendor=SymbioLink \
+    --caps=NetworkServices+LocalServices+ReadUserData+WriteUserData+UserEnvironment+SwEvent \
     --heapsize=4k,8M \
     $EXTRAS \
-    --cert="$ROOT/cert/symbianbridge_cert.pem" \
-    --privkey="$ROOT/cert/symbianbridge_key.pem" \
-    "$ROOT/build/app" "$ROOT/dist/SymbianBridge.sis" </dev/null
+    --cert="$ROOT/cert/symbiolink_cert.pem" \
+    --privkey="$ROOT/cert/symbiolink_key.pem" \
+    "$ROOT/build/app" "$ROOT/dist/SymbioLink.sis" </dev/null
 
-echo "built dist/SymbianBridge.sis"
-ls -l "$ROOT/dist/SymbianBridge.sis"
+echo "built dist/SymbioLink.sis"
+ls -l "$ROOT/dist/SymbioLink.sis"

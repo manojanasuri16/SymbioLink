@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds phone/native/symbridge into phone/native/out/symbridge.pyd with the
+# Builds phone/native/symbridge into phone/native/out/symbridge.pyd and
+# phone/native/sbusb into phone/native/out/sbusb.exe with the
 # GnuPoc S60 3rd Edition FP2 toolchain (CodeSourcery GCCE 3.4.3 + S60 3.2 SDK).
 #
 #   sh scripts/build_native.sh
@@ -35,4 +36,16 @@ if [ ! -f "$OUT" ]; then
 fi
 cp "$OUT" "$ROOT/phone/native/out/symbridge.pyd"
 echo "built phone/native/out/symbridge.pyd"
-ls -l "$ROOT/phone/native/out/symbridge.pyd"
+
+# sbusb.exe: the USB CDC-ACM <-> TCP relay (phone/native/sbusb).
+cd "$ROOT/phone/native/sbusb/group"
+bldmake bldfiles >/dev/null
+abld build gcce urel
+OUT="$EPOCROOT/epoc32/release/gcce/urel/sbusb.exe"
+if [ ! -f "$OUT" ]; then
+    echo "build failed: $OUT missing" >&2
+    exit 1
+fi
+cp "$OUT" "$ROOT/phone/native/out/sbusb.exe"
+echo "built phone/native/out/sbusb.exe"
+ls -l "$ROOT/phone/native/out/symbridge.pyd" "$ROOT/phone/native/out/sbusb.exe"

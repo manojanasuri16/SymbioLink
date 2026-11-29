@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""symadb - ADB-style device management for Symbian phones running the
-SymbianBridge device server.
+"""sydb - ADB-style device management for Symbian phones running the
+SymbioLink device server.
 
 Phase 1 commands: devices, connect, disconnect, caps, shell info|battery|ls,
 push, pull, screencap. Everything else is listed as pending/blocked in
@@ -14,21 +14,22 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
 
-from symbridge import discover, proto  # noqa: E402
-from symbridge.device import (  # noqa: E402
+from symbiolink import discover, proto  # noqa: E402
+from symbiolink.device import (  # noqa: E402
     RemoteError,
     connect,
+    is_usb_spec,
     load_state,
     save_state,
 )
-from symbridge.transport import DEFAULT_PORT  # noqa: E402
+from symbiolink.transport import DEFAULT_PORT  # noqa: E402
 
 VERSION = "0.1.0"
 
 
 def target_from_args(args):
-    """-s host[:port] > $SYMADB_DEVICE > last connect > single discovered phone."""
-    spec = args.device or os.environ.get("SYMADB_DEVICE")
+    """-s host[:port] > $SYDB_DEVICE > last connect > single discovered phone."""
+    spec = args.device or os.environ.get("SYDB_DEVICE")
     if spec:
         return parse_spec(spec)
     last = load_state().get("last")
@@ -38,13 +39,15 @@ def target_from_args(args):
     if len(found) == 1:
         return found[0].host, found[0].port
     if not found:
-        raise SystemExit("no phone: run 'symadb devices --discover', then 'symadb connect <ip>'")
+        raise SystemExit("no phone: run 'sydb devices --discover', then 'sydb connect <ip>'")
     raise SystemExit(
         "several phones found: " + ", ".join("%s:%d" % (a.host, a.port) for a in found)
     )
 
 
 def parse_spec(spec):
+    if is_usb_spec(spec):
+        return spec, 0
     host, _, port = spec.partition(":")
     return host, int(port or DEFAULT_PORT)
 
@@ -57,7 +60,7 @@ def open_device(args):
 def cmd_devices(args):
     found = discover(args.wait)
     if not found:
-        print("no phones announced (start the SymbianBridge app on the phone)")
+        print("no phones announced (start the SymbioLink app on the phone)")
         return 1
     last = load_state().get("last")
     for ann in found:
@@ -67,12 +70,21 @@ def cmd_devices(args):
 
 
 def cmd_connect(args):
-    host, port = parse_spec(args.address) if args.address else target_from_args(args)
+    if args.usb:
+        host, port = ("usb" if args.usb == "auto" else "usb:" + args.usb), 0
+    else:
+        host, port = parse_spec(args.address) if args.address else target_from_args(args)
     dev = connect(host, port, timeout=args.timeout)
     info = dev.hello_info or {}
+    if is_usb_spec(host):
+        # remember "usb" for auto-detect, or the exact tty when one was given
+        where = host
+        label = "USB %s" % dev.transport.path
+    else:
+        where = label = "%s:%d" % (host, port)
     dev.close()
-    save_state({"last": "%s:%d" % (host, port)})
-    print("connected to %s:%d" % (host, port))
+    save_state({"last": where})
+    print("connected to %s" % label)
     print("  device: %s" % info.get("device", {}).get("model", "unknown"))
     print("  server: %s" % info.get("server", "?"))
     return 0
@@ -171,9 +183,9 @@ def cmd_screencap(args):
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog="symadb", description=__doc__)
-    parser.add_argument("--version", action="version", version="symadb " + VERSION)
-    parser.add_argument("-s", "--device", help="host[:port] of the phone (before the command)")
+    parser = argparse.ArgumentParser(prog="sydb", description=__doc__)
+    parser.add_argument("--version", action="version", version="sydb " + VERSION)
+    parser.add_argument("-s", "--device", help="host[:port], usb or usb:/dev/ttyACMn (before the command)")
     parser.add_argument("--timeout", type=float, default=8.0)
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -184,6 +196,8 @@ def build_parser():
 
     p = sub.add_parser("connect", help="connect and remember the phone")
     p.add_argument("address", nargs="?", help="host[:port]; omit to use discovery/last")
+    p.add_argument("--usb", nargs="?", const="auto", metavar="DEV",
+                   help="use the USB cable (auto-detects /dev/ttyACM*, or give DEV)")
     p.set_defaults(func=cmd_connect)
 
     p = sub.add_parser("disconnect", help="forget the remembered phone")
@@ -220,10 +234,10 @@ def main(argv=None):
     try:
         return args.func(args)
     except (RemoteError, proto.ProtocolError) as exc:
-        print("symadb: %s" % exc, file=sys.stderr)
+        print("sydb: %s" % exc, file=sys.stderr)
         return 2
     except OSError as exc:
-        print("symadb: connection failed: %s" % exc, file=sys.stderr)
+        print("sydb: connection failed: %s" % exc, file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130

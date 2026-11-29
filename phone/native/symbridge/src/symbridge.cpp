@@ -1,5 +1,5 @@
 /*
- * symbridge.pyd - the parts of SymbianBridge that Python cannot reach.
+ * symbridge.pyd - the parts of SymbioLink that Python cannot reach.
  *
  *   screen_size()        -> (width, height) from HAL, else the WS screen device
  *   capture(image)       -> 0 or a negative Symbian error code
@@ -8,6 +8,13 @@
  *   device_facts()       -> dict: display_w, display_h, machine_uid, ram_free,
  *                           screen_mode, capabilities (list of names)
  *   capabilities()       -> tuple of capability names this process actually holds
+ *   inject_key(scan, action) -> 0 or a negative Symbian error code
+ *                           RWsSession::SimulateRawEvent with the scan code:
+ *                           action 0 = down+up, 1 = down, 2 = up. Needs SwEvent
+ *                           (same pattern as RetroCamKey / RetroKeyTest, which
+ *                           run on this phone).
+ *   send_char(code)      -> 0 or error: RWsSession::SimulateKeyEvent with
+ *                           iCode = code (for typing text into editors).
  *
  * Why native: PyS60 can screenshot (graphics.screenshot()) but gives no control
  * over the pixel format or the cost, and it cannot report capabilities at all.
@@ -27,6 +34,7 @@
 #include <fbs.h>
 #include <w32std.h>
 #include <hal.h>
+#include <e32event.h>
 
 #include "Python.h"
 
@@ -105,7 +113,66 @@ static TInt CollectCaps(TBool* aHeld)
     return KErrNone;
 }
 
+static TInt DoInjectKey(TInt aScan, TInt aAction)
+{
+    TInt e = OpenScreen();
+    if (e != KErrNone) return e;
+    TRawEvent ev;
+    if (aAction == 0 || aAction == 1) {
+        ev.Set(TRawEvent::EKeyDown, aScan);
+        gWs.SimulateRawEvent(ev);
+    }
+    if (aAction == 0 || aAction == 2) {
+        ev.Set(TRawEvent::EKeyUp, aScan);
+        gWs.SimulateRawEvent(ev);
+    }
+    gWs.Flush();
+    return KErrNone;
+}
+
+static TInt DoSendChar(TInt aCode)
+{
+    TInt e = OpenScreen();
+    if (e != KErrNone) return e;
+    TKeyEvent key;
+    key.iCode = (TUint)aCode;
+    key.iScanCode = 0;
+    key.iModifiers = 0;
+    key.iRepeats = 0;
+    gWs.SimulateKeyEvent(key);
+    gWs.Flush();
+    return KErrNone;
+}
+
 /* ----------------------------------------------------------- python API */
+
+static PyObject* sb_inject_key(PyObject*, PyObject* args)
+{
+    int scan = 0, action = 0;
+    if (!PyArg_ParseTuple(args, "i|i", &scan, &action)) return NULL;
+    if (scan <= 0 || scan > 0xFFFF || action < 0 || action > 2)
+        return Py_BuildValue("i", (int)KErrArgument);
+    TInt res = KErrGeneral;
+    CTrapCleanup* tc = CTrapCleanup::New();
+    TRAPD(trapped, res = DoInjectKey(scan, action));
+    delete tc;
+    if (trapped != KErrNone) res = trapped;
+    return Py_BuildValue("i", (int)res);
+}
+
+static PyObject* sb_send_char(PyObject*, PyObject* args)
+{
+    int code = 0;
+    if (!PyArg_ParseTuple(args, "i", &code)) return NULL;
+    if (code <= 0 || code > 0xFFFF) return Py_BuildValue("i", (int)KErrArgument);
+    TInt res = KErrGeneral;
+    CTrapCleanup* tc = CTrapCleanup::New();
+    TRAPD(trapped, res = DoSendChar(code));
+    delete tc;
+    if (trapped != KErrNone) res = trapped;
+    return Py_BuildValue("i", (int)res);
+}
+
 
 static PyObject* sb_screen_size(PyObject*, PyObject*)
 {
@@ -212,11 +279,66 @@ static PyObject* sb_device_facts(PyObject*, PyObject*)
     return facts;
 }
 
+// crc32(data) -> (hi16, lo16). Same IEEE CRC as zlib.crc32; split in two
+// halves because Python 2.2 on the phone has no cheap 32-bit unsigned ints.
+static TUint32 sb_crc_table[256];
+static TBool sb_crc_ready = EFalse;
+
+static PyObject* sb_crc32(PyObject*, PyObject* args)
+{
+    const unsigned char* data = NULL;
+    int len = 0;
+    if (!PyArg_ParseTuple(args, "s#", &data, &len))
+        return NULL;
+    if (!sb_crc_ready) {
+        for (TUint32 n = 0; n < 256; n++) {
+            TUint32 c = n;
+            for (int k = 0; k < 8; k++)
+                c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            sb_crc_table[n] = c;
+        }
+        sb_crc_ready = ETrue;
+    }
+    TUint32 crc = 0xFFFFFFFFu;
+    for (int i = 0; i < len; i++)
+        crc = sb_crc_table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+    crc ^= 0xFFFFFFFFu;
+    return Py_BuildValue("(ii)", (int)(crc >> 16), (int)(crc & 0xFFFF));
+}
+
+// is_foreground() -> 1 if the focused window group belongs to this process,
+// 0 if not, negative Symbian error. Used so the End key only takes the
+// "menu first" detour when End would close the bridge itself.
+static PyObject* sb_is_foreground(PyObject*, PyObject*)
+{
+    TInt e = OpenScreen();
+    if (e != KErrNone) return Py_BuildValue("i", (int)e);
+    TInt wg = gWs.GetFocusWindowGroup();
+    if (wg <= 0) return Py_BuildValue("i", (int)KErrNotFound);
+    TThreadId tid;
+    e = gWs.GetWindowGroupClientThreadId(wg, tid);
+    if (e != KErrNone) return Py_BuildValue("i", (int)e);
+    RThread t;
+    e = t.Open(tid);
+    if (e != KErrNone) return Py_BuildValue("i", (int)e);
+    RProcess p;
+    e = t.Process(p);
+    t.Close();
+    if (e != KErrNone) return Py_BuildValue("i", (int)e);
+    TBool mine = (p.Id() == RProcess().Id());
+    p.Close();
+    return Py_BuildValue("i", mine ? 1 : 0);
+}
+
 static const PyMethodDef sb_methods[] = {
+    {"is_foreground", (PyCFunction)sb_is_foreground, METH_VARARGS, NULL},
+    {"crc32",         (PyCFunction)sb_crc32,         METH_VARARGS, NULL},
     {"screen_size",   (PyCFunction)sb_screen_size,   METH_VARARGS, NULL},
     {"capture",       (PyCFunction)sb_capture,       METH_VARARGS, NULL},
     {"capabilities",  (PyCFunction)sb_capabilities,  METH_VARARGS, NULL},
     {"device_facts",  (PyCFunction)sb_device_facts,  METH_VARARGS, NULL},
+    {"inject_key",    (PyCFunction)sb_inject_key,    METH_VARARGS, NULL},
+    {"send_char",     (PyCFunction)sb_send_char,     METH_VARARGS, NULL},
     {NULL, NULL, 0, NULL}
 };
 

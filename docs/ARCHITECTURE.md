@@ -4,20 +4,22 @@ Three rules hold the project together:
 
 1. **The protocol knows nothing about the device.** Screen size, touch, key
    codes and API availability are reported by the phone, never assumed.
-2. **The protocol knows nothing about the transport.** TCP today; a serial or
-   USB-network transport must be addable without touching commands.
+2. **The protocol knows nothing about the transport.** Wi-Fi TCP and the USB
+   cable carry the same SB/1 bytes; a new transport must be addable without
+   touching commands.
 3. **Unsupported is a result, not an exception.** Every command answers with
-   `ok` or with a reason, and `symadb caps` shows the whole picture.
+   `ok` or with a reason, and `sydb caps` shows the whole picture.
 
 ```
 ┌──────────────────────── PC ────────────────────────┐
-│ symadb (CLI)          symscrcpy (Phase 2)          │
+│ sydb (CLI)          symcast (PyQt5 viewer)     │
 │      \                    /                        │
-│       symbridge.device  (requests, data frames)    │
-│       symbridge.proto   (SB/1 framing)             │
-│       symbridge.transport (TCP now, others later)  │
+│       symbiolink.device  (requests, data frames)    │
+│       symbiolink.proto   (SB/1 framing)             │
+│       symbiolink.transport (TCP, serial relay)     │
 └───────────────────────┬────────────────────────────┘
-                        │ SB/1 over TCP 47020
+                        │ SB/1 over TCP 47020 (Wi-Fi)
+                        │ or USB CDC-ACM -> sbusb.exe -> 127.0.0.1:47020
 ┌───────────────────────┴────────────────────────────┐
 │ sbserver.py   app UI, socket callbacks, dispatch   │
 │ handlers.py   capabilities + commands              │
@@ -25,24 +27,36 @@ Three rules hold the project together:
 │   │     ├── symbridge.pyd   (native, optional)     │
 │   │     └── PyS60 modules   (graphics, sysinfo, os)│
 │   └── device profile (n79.py)  data only           │
+│ sbusb.exe     USB relay: ACM::1 <-> 127.0.0.1:47020│
 └────────────────────────────────────────────────────┘
 ```
 
 ## Layers
 
-**`pc/symbridge/proto.py` / `phone/server/proto.py`** - the SB/1 frame codec,
+**`pc/symbiolink/proto.py` / `phone/server/proto.py`** - the SB/1 frame codec,
 implemented twice: `struct`/`binascii` on the PC, hand-rolled byte packing with
 a pure-Python CRC32 on the phone (PyS60 has no usable `struct`/`zlib`). The
 tests for both use the same vectors.
 
-**`pc/symbridge/device.py`** - the request side: one JSON `REQ` out, one JSON
+**`pc/symbiolink/transport.py`** - the byte transports: TCP to `host:47020`, and
+the USB serial transport (`SerialTransport`, stdlib only) that opens the
+`/dev/ttyACM*` whose USB parent has idVendor `0421`.
+
+**`pc/symbiolink/device.py`** - the request side: one JSON `REQ` out, one JSON
 `RES` or `ERR` back, optionally followed by `DATA` frames whose length the
 response declared. `push` is `fs.write` → N data frames → `fs.write.end`, and
-the phone verifies the byte count.
+the phone verifies the byte count. While a stream runs, the same connection
+carries `DATA` frames for the stream and the `RES` of other requests; they are
+told apart by seq.
 
-**`pc/symadb`** - the CLI. Target resolution order: `-s host:port`,
-`$SYMADB_DEVICE`, the last `connect` (kept in
-`~/.config/symbianbridge/state.json`), then a single discovered phone.
+**`pc/sydb`** - the CLI. Target resolution order: `-s host:port`,
+`$SYDB_DEVICE`, the last `connect` (kept in
+`~/.config/symbiolink/state.json`), then a single discovered phone.
+
+**`pc/symcast`** - the PyQt5 viewer (0.2.0). It opens one connection, starts
+`screen.stream`, draws the JPEG frames and sends `input.key` / `input.text` from
+the keyboard and the on-screen keypad. `--record` writes MJPEG AVI through
+ffmpeg. `--fake` runs it against `tests/fake_phone.py`.
 
 **`phone/server/sbserver.py`** - the app. Canvas status screen, a listening
 socket, one client at a time, a send queue (PyS60 `send` may be partial), UDP
@@ -52,6 +66,15 @@ single `Ao_timer` tick, which is what keeps it reliable on PyS60.
 **`phone/server/handlers.py`** - commands. No hardware imports: it asks the
 platform for `info()`, `battery()` and `screen_image()`, so the whole command
 layer runs in `tests/test_phone_server.py` on a PC with a fake platform.
+
+**`phone/native/sbusb/`** - `sbusb.exe`, the USB relay (UID `0xE7A3D5F8`). It
+starts automatically when the app launches (the menu item **Start USB relay**
+starts it again if needed), opens the first free CDC-ACM port (tries `ACM::0`,
+which the phone's modem holds in PC Suite mode, then `ACM::1`, which it uses), and copies bytes both
+ways to the server on `127.0.0.1:47020`. The TCP session opens on the first
+serial bytes and closes when the PC drops DTR/RTS. It logs to
+`E:\symbiolink_usb_log.txt` (else `C:\Data\symbiolink_usb_log.txt`). The server does not parse
+the bytes; it cannot tell the cable from Wi-Fi.
 
 **`phone/platforms/s60v3.py`** - everything version-specific: which PyS60
 modules exist, what a capability's state is, how a screenshot is taken. A
@@ -64,8 +87,23 @@ documentation.
 
 **`phone/native/symbridge/`** - the native module: `screen_size()`,
 `capture(image)`, `device_facts()` (HAL + real capability list),
-`capabilities()`. Built with `abld build gcce urel`, installed to `\sys\bin`
-through the SIS.
+`capabilities()`, and from 0.2.0 the key path: `inject_key(scan, action)` (via
+`RWsSession::SimulateRawEvent`, scan codes, needs SwEvent) and `send_char(code)`
+(via `RWsSession::SimulateKeyEvent`). Built with `abld build gcce urel`,
+installed to `\sys\bin` through the SIS.
+
+UIDs: the app is `0xE7A3D601`; the `symbridge.pyd` is `0xE7A3D5F7` (moved in
+0.2.0); `sbusb.exe` is `0xE7A3D5F8` (added in 0.3.0). The app and the pyd both
+hold SwEvent. Because the pyd UID changed in 0.2.0, an 0.1.x install must be
+uninstalled before the new package goes on.
+
+### Developer override folder
+
+For development only. `C:\Data\symbiolink\dev\` is used only if it contains a
+file named `ENABLED`; then newer `.py` files in that folder replace the
+installed ones. Files pushed while the app runs land in `dev\incoming\` and are
+moved in at the next start. A leftover folder without `ENABLED` does nothing, so
+the installed code is what runs on a normal phone.
 
 ## Capability model
 
@@ -77,9 +115,9 @@ Each feature reports one of:
 | `degraded` | works with a documented limitation (e.g. PyS60 screenshot instead of native) |
 | `unsupported` | the API is missing or refused |
 | `blocked` | needs code that is not written yet (native helper) |
-| `unverified` | designed for, not proven on hardware (USB) |
+| `unverified` | designed for, not yet proven on hardware |
 
-`hello` carries the full table; `caps` returns it on demand. `symadb caps`
+`hello` carries the full table; `caps` returns it on demand. `sydb caps`
 prints it as JSON, so scripts can gate on it.
 
 ## PyS60 rules the server follows
@@ -103,7 +141,7 @@ phone, not in a manual:
 1. Add `phone/devices/<name>.py` with the screen size, touch flag and key map
    (py2.2 syntax), and the same data to `profiles/<name>.json`.
 2. Register it in `phone/devices/__init__.py` if it needs a non-default profile.
-3. Run it: `symadb shell info` must report the new profile and screen size. If
+3. Run it: `sydb shell info` must report the new profile and screen size. If
    the OS generation differs (S60 5th Edition, Symbian^3), add a platform
    adapter instead and pick it with `phone/platforms/__init__.py`.
 

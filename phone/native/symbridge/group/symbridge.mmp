@@ -2,12 +2,13 @@
 // (see ../src/symbridge.cpp).
 //
 // The module is loaded into the PyS60 app process, so it must not require more
-// capabilities than the app itself has. These are the user-grantable ones a
-// self-signed SIS can hold; screen capture needs none of them.
+// capabilities than the app itself has (a superset of the app's caps).
+// Screen capture needs none; SwEvent is for key injection (SimulateRawEvent /
+// SimulateKeyEvent), self-signable on an Open4All phone.
 TARGET        symbridge.pyd
 TARGETTYPE    dll
-UID           0x1000008d 0xE7A3D601
-CAPABILITY    LocalServices NetworkServices ReadUserData WriteUserData UserEnvironment
+UID           0x1000008d 0xE7A3D5F7
+CAPABILITY    LocalServices NetworkServices ReadUserData WriteUserData UserEnvironment SwEvent
 VENDORID      0
 EPOCALLOWDLLDATA
 

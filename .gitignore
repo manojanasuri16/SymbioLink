@@ -6,6 +6,8 @@ phone/native/symbridge/group/ABLD.BAT
 phone/native/symbridge/group/*.uid.*
 phone/native/symbridge/group/data/
 phone/native/symbridge/group/gcce/
+phone/native/sbusb/group/ABLD.BAT
+phone/native/sbusb/group/*.uid.*
 *.o
 *.dso
 *.sis

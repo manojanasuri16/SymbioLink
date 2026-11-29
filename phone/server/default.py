@@ -1,4 +1,4 @@
-# SymbianBridge starter, installed as default.py by scripts/build_sis.sh.
+# SymbioLink starter, installed as default.py by scripts/build_sis.sh.
 #
 # Deliberately tiny: it finds the app folder, then imports sbserver.py and
 # shows any load error on screen and in a log instead of the app silently
@@ -14,7 +14,7 @@ UID = 'e7a3d601'
 def log(msg):
     for base in ['E:\\', 'C:\\Data\\', 'C:\\']:
         try:
-            fh = open(base + 'symbridge_log.txt', 'a')
+            fh = open(base + 'symbiolink_log.txt', 'a')
             fh.write(msg + '\n')
             fh.close()
             return
@@ -33,6 +33,29 @@ for drive in ['C', 'E']:
         if folder not in sys.path:
             sys.path.insert(0, folder)
 log('starter: app folder ' + str(here))
+# Developer override: newer .py files in C:\Data\symbiolink\dev\ win
+# (installed files are read-only), so fixes can be pushed over the bridge.
+# Only active when the folder holds a file named ENABLED, so a leftover dev
+# copy can never shadow a newer installed version.
+DEV = 'C:\\Data\\symbiolink\\dev\\'
+# Files pushed while the app runs land in DEV\incoming\ (the running copy
+# is locked); move them into place before anything is imported.
+INCOMING = DEV + 'incoming\\'
+DEV_ON = os.path.exists(DEV + 'ENABLED')
+if DEV_ON and os.path.isdir(INCOMING):
+    for name in os.listdir(INCOMING):
+        try:
+            data = open(INCOMING + name, 'rb').read()
+            fh = open(DEV + name, 'wb')
+            fh.write(data)
+            fh.close()
+            os.remove(INCOMING + name)
+            log('starter: updated dev file ' + name)
+        except:
+            log('starter: could not update dev file ' + name + ': ' + str(sys.exc_info()[1]))
+if DEV_ON:
+    sys.path.insert(0, DEV)
+    log('starter: dev override folder active: ' + DEV)
 
 for extra in ['platforms', 'devices', 'native']:
     for drive in ['C', 'E']:
@@ -51,8 +74,8 @@ def fail(where, exc_info):
         pass
     log('LAUNCH ERROR in ' + where + ':\n' + detail)
     try:
-        appuifw.note(u'SymbianBridge could not start (' + where + ')', 'error')
-        appuifw.query(u'Details (also in symbridge_log.txt): ' +
+        appuifw.note(u'SymbioLink could not start (' + where + ')', 'error')
+        appuifw.query(u'Details (also in symbiolink_log.txt): ' +
                       unicode(detail[:400]), 'text')
     except:
         pass

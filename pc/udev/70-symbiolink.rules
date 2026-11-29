@@ -1,0 +1,11 @@
+# SymbioLink: USB cable transport for Nokia S60 phones in "PC Suite" mode.
+# 1. The phone's second CDC-ACM port (the one SymbioLink's sbusb.exe uses)
+#    declares a vendor-specific protocol, so cdc_acm skips it; teach cdc_acm
+#    this phone's id so it binds (shows up as an extra /dev/ttyACMn).
+# 2. Give the logged-in user access to Nokia serial ports (no uucp group or
+#    re-login needed).
+# Install: sudo cp pc/udev/70-symbiolink.rules /etc/udev/rules.d/ &&
+#          sudo udevadm control --reload
+# Must sort before 73-seat-late.rules or TAG+="uaccess" is ignored.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0421", RUN+="/bin/sh -c 'modprobe cdc_acm; echo 0421 $attr{idProduct} 02 > /sys/bus/usb/drivers/cdc_acm/new_id || true'"
+SUBSYSTEM=="tty", KERNEL=="ttyACM*", ATTRS{idVendor}=="0421", MODE="0660", GROUP="uucp", TAG+="uaccess"

@@ -1,0 +1,490 @@
+// sbusb.exe - USB cable transport for SymbioLink.
+//
+// Relays bytes between the USB CDC-ACM serial port (what the PC sees as
+// /dev/ttyACM*) and the PyS60 device server on TCP 127.0.0.1:47020. The SB/1
+// protocol passes through untouched, so the server does not know whether a
+// client came over Wi-Fi or the cable.
+//
+//  - loads ECACM and opens the first ACM::n port that works (logs every try)
+//  - on the first serial bytes it connects to the server, then pumps both
+//    directions with two active objects (each RunL writes what it read to the
+//    other side before re-arming, which is the flow control)
+//  - TCP drop: socket closed, reconnected on the next serial bytes
+//  - serial error (cable out, mode change): port closed, reopened every 2 s
+//  - single instance via a global mutex
+//  - log: E:\symbiolink_usb_log.txt, else C:\Data\symbiolink_usb_log.txt
+//
+// UID3 0xE7A3D5F8 (UIDS.md).
+
+#include <e32base.h>
+#include <e32std.h>
+#include <f32file.h>
+#include <c32comm.h>
+#include <es_sock.h>
+#include <es_enum.h>
+#include <in_sock.h>
+
+_LIT(KMutexName, "sbusb_E7A3D5F8");
+_LIT(KCsy, "ECACM");
+_LIT(KLog1, "E:\\symbiolink_usb_log.txt");
+_LIT(KLog2, "C:\\Data\\symbiolink_usb_log.txt");
+_LIT8(KVersion, "sbusb 0.3.2");
+
+const TInt KServerPort = 47020;
+const TInt KRetryUs = 2000000;
+const TInt KBufLen = 2048;
+const TInt KSerialWriteTimeoutUs = 10000000;
+
+// ------------------------------------------------------------------ logging
+static RFs* gFs = NULL;
+static TInt gLogChoice = -1;   // -1 unknown, 0 = E:, 1 = C:\Data
+
+static TInt AppendTo(const TDesC& aPath, const TDesC8& aLine)
+{
+    RFile f;
+    TInt err = f.Open(*gFs, aPath, EFileWrite | EFileShareAny);
+    if (err == KErrNotFound)
+        err = f.Create(*gFs, aPath, EFileWrite | EFileShareAny);
+    if (err != KErrNone)
+        return err;
+    TInt pos = 0;
+    f.Seek(ESeekEnd, pos);
+    err = f.Write(aLine);
+    f.Close();
+    return err;
+}
+
+static void Log(TRefByValue<const TDesC8> aFmt, ...)
+{
+    if (gFs == NULL)
+        return;
+    TBuf8<256> line;
+    TTime now;
+    now.HomeTime();
+    TDateTime dt = now.DateTime();
+    line.Format(_L8("%02d:%02d:%02d "), dt.Hour(), dt.Minute(), dt.Second());
+    VA_LIST list;
+    VA_START(list, aFmt);
+    TBuf8<220> body;
+    body.AppendFormatList(aFmt, list);
+    VA_END(list);
+    line.Append(body.Left(Min(body.Length(), line.MaxLength() - line.Length() - 2)));
+    line.Append(_L8("\r\n"));
+    if (gLogChoice != 1 && AppendTo(KLog1, line) == KErrNone) {
+        gLogChoice = 0;
+        return;
+    }
+    if (AppendTo(KLog2, line) == KErrNone)
+        gLogChoice = 1;
+}
+
+class CRelay;
+
+// --------------------------------------------------------- serial reader AO
+class CSerialReader : public CActive
+{
+public:
+    CSerialReader(CRelay& aRelay) : CActive(EPriorityStandard), iRelay(aRelay)
+        { CActiveScheduler::Add(this); }
+    ~CSerialReader() { Cancel(); }
+    void Start(RComm* aPort) { iPort = aPort; iBuf.Zero(); iPort->ReadOneOrMore(iStatus, iBuf); SetActive(); }
+    TBuf8<KBufLen> iBuf;
+private:
+    void RunL();
+    void DoCancel() { if (iPort) iPort->ReadCancel(); }
+    CRelay& iRelay;
+    RComm* iPort;
+};
+
+// --------------------------------------------------------- socket reader AO
+class CSockReader : public CActive
+{
+public:
+    CSockReader(CRelay& aRelay) : CActive(EPriorityStandard), iRelay(aRelay)
+        { CActiveScheduler::Add(this); }
+    ~CSockReader() { Cancel(); }
+    void Start(RSocket* aSock) { iSock = aSock; iBuf.Zero(); iSock->RecvOneOrMore(iBuf, 0, iStatus, iLen); SetActive(); }
+    TBuf8<KBufLen> iBuf;
+private:
+    void RunL();
+    void DoCancel() { if (iSock) iSock->CancelRecv(); }
+    CRelay& iRelay;
+    RSocket* iSock;
+    TSockXfrLength iLen;
+};
+
+// ------------------------------------------------- DTR/RTS watcher AO
+// The PC drops DTR and RTS when it closes the tty (Linux HUPCL). That ends
+// the PC session, so the TCP session to the server is closed too and the next
+// client starts from a clean server state (no half-sent stream frames).
+class CSignalWatcher : public CActive
+{
+public:
+    CSignalWatcher(CRelay& aRelay) : CActive(EPriorityStandard), iRelay(aRelay)
+        { CActiveScheduler::Add(this); }
+    ~CSignalWatcher() { Cancel(); }
+    void Start(RComm* aPort) { iPort = aPort; iPort->NotifySignalChange(iStatus, iSignals, KSignalDTR | KSignalRTS); SetActive(); }
+    TUint iSignals;
+private:
+    void RunL();
+    void DoCancel() { if (iPort) iPort->NotifySignalChangeCancel(); }
+    CRelay& iRelay;
+    RComm* iPort;
+};
+
+// --------------------------------------------------------------- the relay
+class CRelay : public CTimer
+{
+public:
+    static CRelay* NewL();
+    ~CRelay();
+    void Begin() { After(1); }
+    void OnSerial(TInt aErr, const TDesC8& aData);
+    void OnSocket(TInt aErr, const TDesC8& aData);
+    void OnSignals(TInt aErr, TUint aSignals);
+private:
+    CRelay() : CTimer(EPriorityLow) {}
+    void ConstructL();
+    void RunL();                  // retry timer: (re)open the serial port
+    TBool OpenSerial();
+    void CloseSerial();
+    TBool OpenSocket();
+    void CloseSocket();
+
+    RCommServ iCommServ;
+    RComm iPort;
+    TBool iPortOpen;
+    RSocketServ iSs;
+    RConnection iConn;
+    TBool iConnOpen;
+    RSocket iSock;
+    TBool iSockOpen;
+    CSerialReader* iSerialReader;
+    CSockReader* iSockReader;
+    CSignalWatcher* iSignalWatcher;
+    TUint iLastSignals;
+    TInt iRetries;
+    TInt iSerialBytes;
+    TInt iSockBytes;
+};
+
+CRelay* CRelay::NewL()
+{
+    CRelay* self = new (ELeave) CRelay;
+    CleanupStack::PushL(self);
+    self->ConstructL();
+    CleanupStack::Pop(self);
+    return self;
+}
+
+void CRelay::ConstructL()
+{
+    CTimer::ConstructL();
+    CActiveScheduler::Add(this);
+    iSerialReader = new (ELeave) CSerialReader(*this);
+    iSockReader = new (ELeave) CSockReader(*this);
+    iSignalWatcher = new (ELeave) CSignalWatcher(*this);
+
+    TInt err = StartC32();
+    if (err != KErrNone && err != KErrAlreadyExists)
+        Log(_L8("StartC32 err=%d"), err);
+    err = iCommServ.Connect();
+    Log(_L8("RCommServ::Connect err=%d"), err);
+    User::LeaveIfError(err);
+    err = iCommServ.LoadCommModule(KCsy);
+    Log(_L8("LoadCommModule(ECACM) err=%d"), err);
+    if (err != KErrNone && err != KErrAlreadyExists)
+        User::Leave(err);
+    TInt nports = 0;
+    iCommServ.NumPorts(nports);
+    TSerialInfo info;
+    TBuf<32> modName;
+    for (TInt i = 0; i < nports; i++) {
+        if (iCommServ.GetPortInfo(i, modName, info) == KErrNone) {
+            TBuf8<64> n8;
+            n8.Copy(info.iName.Left(32));
+            TBuf8<32> m8;
+            m8.Copy(modName.Left(32));
+            Log(_L8("csy %S name %S units %d-%d"), &m8, &n8, info.iLowUnit, info.iHighUnit);
+        }
+    }
+    err = iSs.Connect();
+    Log(_L8("RSocketServ::Connect err=%d"), err);
+    User::LeaveIfError(err);
+}
+
+CRelay::~CRelay()
+{
+    Cancel();
+    delete iSerialReader;
+    delete iSockReader;
+    delete iSignalWatcher;
+    CloseSocket();
+    CloseSerial();
+    iSs.Close();
+    iCommServ.Close();
+}
+
+void CRelay::RunL()
+{
+    if (!OpenSerial()) {
+        After(KRetryUs);
+        return;
+    }
+    iSerialReader->Start(&iPort);
+    iLastSignals = iPort.Signals() & (KSignalDTR | KSignalRTS);
+    Log(_L8("signals at open 0x%x"), iLastSignals);
+    iSignalWatcher->Start(&iPort);
+}
+
+void CRelay::OnSignals(TInt aErr, TUint aSignals)
+{
+    if (aErr != KErrNone) {
+        // ECACM may not support it: the relay still works, the TCP session
+        // then just outlives the PC session until the server drops it.
+        Log(_L8("NotifySignalChange err=%d (not watched)"), aErr);
+        return;
+    }
+    TUint now = aSignals & (KSignalDTR | KSignalRTS);
+    Log(_L8("signals 0x%x -> 0x%x"), iLastSignals, now);
+    // DTR/RTS low with a session open means the PC closed the tty, even when
+    // the previous rise was never reported (seen on the N79: "0x0 -> 0x0").
+    if (now == 0 && iSockOpen) {
+        Log(_L8("PC closed the port, closing tcp"));
+        CloseSocket();
+    }
+    iLastSignals = now;
+    if (iPortOpen)
+        iSignalWatcher->Start(&iPort);
+}
+
+TBool CRelay::OpenSerial()
+{
+    // Unit order: ACM::0 first. On the N79 in PC Suite mode the PC sees only one
+    // ACM (ttyACM0) and it maps to ACM::0 (the AT modem, which echoes); ACM::1 is not exposed.
+    static const TInt units[] = { 0, 1, 2, 3 };
+    TBool quiet = (iRetries > 0 && (iRetries % 30) != 0);   // log ~once a minute while retrying
+    iRetries++;
+    for (TUint i = 0; i < sizeof(units) / sizeof(units[0]); i++) {
+        TBuf<16> name;
+        name.Format(_L("ACM::%d"), units[i]);
+        TInt err = iPort.Open(iCommServ, name, ECommExclusive, ECommRoleDCE);
+        TInt err2 = KErrNone;
+        if (err != KErrNone) {
+            err2 = iPort.Open(iCommServ, name, ECommShared, ECommRoleDCE);
+        }
+        if (!quiet || (err != KErrNone && err2 == KErrNone))
+            Log(_L8("open ACM::%d exclusive err=%d shared err=%d"), units[i], err, err2);
+        if (err != KErrNone && err2 != KErrNone)
+            continue;
+
+        TCommConfig cfg;
+        iPort.Config(cfg);
+        cfg().iRate = EBps115200;
+        cfg().iDataBits = EData8;
+        cfg().iStopBits = EStop1;
+        cfg().iParity = EParityNone;
+        cfg().iHandshake = 0;
+        cfg().iTerminatorCount = 0;
+        TInt cerr = iPort.SetConfig(cfg);
+        TInt berr = iPort.SetReceiveBufferLength(16384);
+        Log(_L8("using ACM::%d (config err=%d rxbuf err=%d)"), units[i], cerr, berr);
+        iPortOpen = ETrue;
+        iRetries = 0;
+        return ETrue;
+    }
+    return EFalse;
+}
+
+void CRelay::CloseSerial()
+{
+    if (iSerialReader)
+        iSerialReader->Cancel();
+    if (iSignalWatcher)
+        iSignalWatcher->Cancel();
+    if (iPortOpen) {
+        iPort.Close();
+        iPortOpen = EFalse;
+    }
+}
+
+TBool CRelay::OpenSocket()
+{
+    TInetAddr addr(INET_ADDR(127, 0, 0, 1), KServerPort);
+    TRequestStatus st;
+
+    // 1) plain socket, no RConnection (loopback should not need an IAP)
+    TInt err = iSock.Open(iSs, KAfInet, KSockStream, KProtocolInetTcp);
+    if (err == KErrNone) {
+        iSock.Connect(addr, st);
+        User::WaitForRequest(st);
+        Log(_L8("tcp connect 127.0.0.1:%d plain err=%d"), KServerPort, st.Int());
+        if (st.Int() == KErrNone) {
+            iSockOpen = ETrue;
+            return ETrue;
+        }
+        iSock.Close();
+    } else {
+        Log(_L8("RSocket::Open plain err=%d"), err);
+    }
+
+    // 2) attach to an already active connection (the server's Wi-Fi IAP)
+    err = iConn.Open(iSs);
+    if (err != KErrNone) {
+        Log(_L8("RConnection::Open err=%d"), err);
+        return EFalse;
+    }
+    iConnOpen = ETrue;
+    TUint count = 0;
+    err = iConn.EnumerateConnections(count);
+    Log(_L8("EnumerateConnections err=%d count=%d"), err, count);
+    if (err == KErrNone && count > 0) {
+        TPckgBuf<TConnectionInfo> ci;
+        err = iConn.GetConnectionInfo(1, ci);
+        if (err == KErrNone)
+            err = iConn.Attach(ci, RConnection::EAttachTypeNormal);
+        Log(_L8("attach iap %d err=%d"), ci().iIapId, err);
+    } else {
+        // 3) start the default connection (may show the access point list)
+        err = iConn.Start();
+        Log(_L8("RConnection::Start err=%d"), err);
+    }
+    if (err == KErrNone) {
+        err = iSock.Open(iSs, KAfInet, KSockStream, KProtocolInetTcp, iConn);
+        if (err == KErrNone) {
+            iSock.Connect(addr, st);
+            User::WaitForRequest(st);
+            Log(_L8("tcp connect via RConnection err=%d"), st.Int());
+            if (st.Int() == KErrNone) {
+                iSockOpen = ETrue;
+                return ETrue;
+            }
+            iSock.Close();
+        } else {
+            Log(_L8("RSocket::Open(conn) err=%d"), err);
+        }
+    }
+    iConn.Close();
+    iConnOpen = EFalse;
+    return EFalse;
+}
+
+void CRelay::CloseSocket()
+{
+    if (iSockReader)
+        iSockReader->Cancel();
+    if (iSockOpen) {
+        iSock.Close();
+        iSockOpen = EFalse;
+        Log(_L8("tcp closed (in %d out %d)"), iSerialBytes, iSockBytes);
+    }
+    if (iConnOpen) {
+        iConn.Close();
+        iConnOpen = EFalse;
+    }
+    iSerialBytes = 0;
+    iSockBytes = 0;
+}
+
+void CRelay::OnSerial(TInt aErr, const TDesC8& aData)
+{
+    if (aErr != KErrNone) {
+        Log(_L8("serial read err=%d, closing port, retry in 2s"), aErr);
+        CloseSocket();       // the PC session is gone too
+        CloseSerial();
+        After(KRetryUs);
+        return;
+    }
+    if (aData.Length() > 0) {
+        if (!iSockOpen) {
+            Log(_L8("serial data (%d bytes), connecting to server"), aData.Length());
+            if (OpenSocket()) {
+                iSockReader->Start(&iSock);
+            } else {
+                Log(_L8("server not reachable, dropped %d bytes"), aData.Length());
+            }
+        }
+        if (iSockOpen) {
+            TRequestStatus st;
+            iSock.Write(aData, st);
+            User::WaitForRequest(st);
+            if (st.Int() != KErrNone) {
+                Log(_L8("tcp write err=%d"), st.Int());
+                CloseSocket();
+            } else {
+                iSerialBytes += aData.Length();
+            }
+        }
+    }
+    iSerialReader->Start(&iPort);
+}
+
+void CRelay::OnSocket(TInt aErr, const TDesC8& aData)
+{
+    if (aErr != KErrNone) {
+        Log(_L8("tcp read err=%d"), aErr);
+        CloseSocket();       // reconnect on the next serial bytes
+        return;
+    }
+    if (aData.Length() > 0 && iPortOpen) {
+        TRequestStatus st;
+        iPort.Write(st, TTimeIntervalMicroSeconds32(KSerialWriteTimeoutUs), aData);
+        User::WaitForRequest(st);
+        if (st.Int() != KErrNone) {
+            // Leave the port to the serial reader: if the cable is out it
+            // fails too and the retry path takes over.
+            Log(_L8("serial write err=%d"), st.Int());
+        } else {
+            iSockBytes += aData.Length();
+        }
+    }
+    iSockReader->Start(&iSock);
+}
+
+void CSerialReader::RunL() { iRelay.OnSerial(iStatus.Int(), iBuf); }
+void CSockReader::RunL() { iRelay.OnSocket(iStatus.Int(), iBuf); }
+void CSignalWatcher::RunL() { iRelay.OnSignals(iStatus.Int(), iSignals); }
+
+// -------------------------------------------------------------------- main
+static void MainL()
+{
+    RMutex mutex;
+    TInt err = mutex.CreateGlobal(KMutexName);
+    if (err == KErrAlreadyExists) {
+        Log(_L8("already running, exit"));
+        return;
+    }
+    User::LeaveIfError(err);
+    CleanupClosePushL(mutex);
+
+    Log(_L8("%S starting"), &KVersion);
+    CActiveScheduler* sched = new (ELeave) CActiveScheduler;
+    CleanupStack::PushL(sched);
+    CActiveScheduler::Install(sched);
+
+    CRelay* relay = CRelay::NewL();
+    CleanupStack::PushL(relay);
+    relay->Begin();
+    CActiveScheduler::Start();
+
+    CleanupStack::PopAndDestroy(relay);
+    CleanupStack::PopAndDestroy(sched);
+    CleanupStack::PopAndDestroy(&mutex);
+}
+
+GLDEF_C TInt E32Main()
+{
+    __UHEAP_MARK;
+    CTrapCleanup* cleanup = CTrapCleanup::New();
+    RFs fs;
+    if (fs.Connect() == KErrNone)
+        gFs = &fs;
+    TRAPD(err, MainL());
+    if (err != KErrNone)
+        Log(_L8("sbusb fatal leave %d"), err);
+    gFs = NULL;
+    fs.Close();
+    delete cleanup;
+    __UHEAP_MARKEND;
+    return err;
+}

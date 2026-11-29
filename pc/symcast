@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""symcast - scrcpy-style live mirror and keypad for SymbioLink phones.
+
+    symcast 192.168.1.20            # real phone
+    symcast --discover              # first phone announcing on the LAN
+    symcast --usb                   # USB cable (sbusb.exe relay on the phone)
+    symcast --fake                  # demo against the bundled fake phone
+"""
+
+import argparse
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from symbiolink import __version__, discover  # noqa: E402
+from symbiolink.transport import DEFAULT_PORT  # noqa: E402
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="live screen mirror for SymbioLink phones")
+    ap.add_argument("host", nargs="?", help="phone IP (or host:port)")
+    ap.add_argument("--discover", action="store_true", help="use the first phone found by UDP discovery")
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ap.add_argument("--usb", nargs="?", const="auto", metavar="DEV",
+                    help="use the USB cable (auto-detects /dev/ttyACM*, or give DEV)")
+    ap.add_argument("--scale", type=float, default=2.0, help="initial window scale (default 2)")
+    ap.add_argument("--quality", type=int, default=50, help="JPEG quality 1-100 (default 50)")
+    ap.add_argument("--record", metavar="FILE", help="record to MJPEG AVI (ffmpeg) or a JPEG directory")
+    ap.add_argument("--fake", action="store_true", help="start the bundled fake phone on localhost")
+    ap.add_argument("--version", action="version", version="symcast " + __version__)
+    args = ap.parse_args(argv)
+
+    fake = None
+    host, port = args.host, args.port
+    if args.usb:
+        host, port = ("usb" if args.usb == "auto" else "usb:" + args.usb), 0
+    elif host and ":" in host and not host.startswith("usb"):
+        host, p = host.rsplit(":", 1)
+        port = int(p)
+    if args.fake:
+        sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tests"))
+        from fake_phone import FakePhone
+        fake = FakePhone("/tmp/symbiolink-fake", port).start()
+        host = "127.0.0.1"
+    elif args.usb:
+        pass
+    elif args.discover or not host:
+        found = discover(3.0)
+        if not found:
+            ap.error("no phone announced; pass the phone's IP")
+        host, port = found[0].host, found[0].port
+        print("using %s:%d %s" % (host, port, found[0].label))
+
+    from PyQt5 import QtWidgets
+    from symbiolink.mirror import MirrorWindow
+
+    app = QtWidgets.QApplication(sys.argv[:1])
+    win = MirrorWindow(host, port, args.scale, args.quality, args.record)
+    win.show()
+    rc = app.exec_()
+    if fake:
+        fake.stop()
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

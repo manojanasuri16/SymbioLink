@@ -4,7 +4,7 @@ import json
 import os
 
 from . import proto
-from .transport import TcpTransport
+from .transport import SerialTransport, TcpTransport, find_usb_ports
 
 PROTO_VERSION = 1
 
@@ -64,7 +64,7 @@ class Device:
         return bytes(out)
 
     # -------------------------------------------------------------------- verbs
-    def hello(self, client="symadb"):
+    def hello(self, client="sydb"):
         info = self.request("hello", client=client, proto=PROTO_VERSION)
         self.hello_info = info
         return info
@@ -114,17 +114,64 @@ class Device:
         self.transport.close()
 
 
+def is_usb_spec(host):
+    return host == "usb" or (host or "").startswith("usb:")
+
+
 def connect(host, port, timeout=8.0, hello=True):
+    """host is an IP/hostname, or "usb" / "usb:/dev/ttyACMn" for the cable."""
+    if is_usb_spec(host):
+        return connect_usb(host[4:] or None, timeout, hello)
     device = Device(TcpTransport(host, port, timeout).open())
     if hello:
         device.hello()
     return device
 
 
+def connect_usb(path=None, timeout=8.0, hello=True, probe_timeout=3.0):
+    """Open the USB cable transport.
+
+    With no path, every Nokia /dev/ttyACM* is tried with a short ``hello``
+    and the first that answers is kept (the phone exposes several ACM
+    interfaces in PC Suite mode; only the one sbusb.exe holds answers).
+    """
+    if path:
+        candidates = [path]
+    else:
+        candidates = find_usb_ports()
+        if not candidates:
+            raise OSError("no Nokia USB serial port (/dev/ttyACM* with idVendor "
+                          "0421): plug the cable in, pick 'PC Suite' mode on "
+                          "the phone and start SymbioLink")
+    errors = []
+    for dev in candidates:
+        t = SerialTransport(dev, probe_timeout if (hello and len(candidates) > 1) else timeout)
+        try:
+            t.open()
+        except PermissionError:
+            raise
+        except OSError as exc:
+            errors.append("%s: %s" % (dev, exc))
+            continue
+        device = Device(t)
+        if not hello:
+            t.settimeout(timeout)
+            return device
+        try:
+            device.hello()
+        except Exception as exc:  # a modem ACM port may echo or babble
+            errors.append("%s: no answer (%s)" % (dev, exc or type(exc).__name__))
+            t.close()
+            continue
+        t.settimeout(timeout)
+        return device
+    raise OSError("no SymbioLink answer over USB: " + "; ".join(errors))
+
+
 # --------------------------------------------------------------------- state
 def state_path():
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
-    return os.path.join(base, "symbianbridge", "state.json")
+    return os.path.join(base, "symbiolink", "state.json")
 
 
 def load_state():
