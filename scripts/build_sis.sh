@@ -1,6 +1,6 @@
 #!/bin/sh
 # Packages the device side into src/symbiolink/data/SymbioLink.sis, the copy
-# bundled in the Python package (sydb install-app / sydb sis-path). dist/ is
+# bundled in the Python package (symdb install-app / symdb sis-path). dist/ is
 # left to `uv build` for the wheel and sdist.
 #
 #   sh scripts/build_native.sh      # optional: the native _symbiolink.pyd

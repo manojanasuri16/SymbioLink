@@ -4,7 +4,7 @@
 #    this phone's id so it binds (shows up as an extra /dev/ttyACMn).
 # 2. Give the logged-in user access to Nokia serial ports (no uucp group or
 #    re-login needed).
-# Install: sydb setup-udev --install   (or: sudo install -m644 70-symbiolink.rules /etc/udev/rules.d/ &&
+# Install: symdb setup-udev --install   (or: sudo install -m644 70-symbiolink.rules /etc/udev/rules.d/ &&
 #          sudo udevadm control --reload)
 # Must sort before 73-seat-late.rules or TAG+="uaccess" is ignored.
 ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0421", RUN+="/bin/sh -c 'modprobe cdc_acm; echo 0421 $attr{idProduct} 02 > /sys/bus/usb/drivers/cdc_acm/new_id || true'"

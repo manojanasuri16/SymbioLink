@@ -3,10 +3,10 @@
 
 Implements the SL/1 server side over TCP against a local directory, so the PC
 client and the protocol can be tested (and developed) without the phone. It is
-also useful for trying sydb before building the SIS.
+also useful for trying symdb before building the SIS.
 
     python3 tests/fake_phone.py --root /tmp/phone --announce
-    sydb -s 127.0.0.1:47020 shell info
+    symdb -s 127.0.0.1:47020 shell info
 """
 
 import argparse

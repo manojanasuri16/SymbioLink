@@ -8,11 +8,11 @@ Three rules hold the project together:
    cable carry the same SL/1 bytes; a new transport must be addable without
    touching commands.
 3. **Unsupported is a result, not an exception.** Every command answers with
-   `ok` or with a reason, and `sydb caps` shows the whole picture.
+   `ok` or with a reason, and `symdb caps` shows the whole picture.
 
 ```
 ┌──────────────────────── PC ────────────────────────┐
-│ sydb (CLI)          symcast (PyQt5 viewer)     │
+│ symdb (CLI)          symcast (PyQt5 viewer)     │
 │      \                    /                        │
 │       symbiolink.device  (requests, data frames)    │
 │       symbiolink.proto   (SL/1 framing)             │
@@ -49,8 +49,8 @@ the phone verifies the byte count. While a stream runs, the same connection
 carries `DATA` frames for the stream and the `RES` of other requests; they are
 told apart by seq.
 
-**`sydb`** (`src/symbiolink/cli.py`) - the CLI. Target resolution order: `-s host:port`,
-`$SYDB_DEVICE`, the last `connect` (kept in
+**`symdb`** (`src/symbiolink/cli.py`) - the CLI. Target resolution order: `-s host:port`,
+`$SYMDB_DEVICE`, the last `connect` (kept in
 `~/.config/symbiolink/state.json`), then a single discovered phone.
 
 **`symcast`** (`src/symbiolink/symcast.py`, `mirror.py`) - the PyQt5 viewer (0.2.0). It opens one connection, starts
@@ -117,7 +117,7 @@ Each feature reports one of:
 | `blocked` | needs code that is not written yet (native helper) |
 | `unverified` | designed for, not yet proven on hardware |
 
-`hello` carries the full table; `caps` returns it on demand. `sydb caps`
+`hello` carries the full table; `caps` returns it on demand. `symdb caps`
 prints it as JSON, so scripts can gate on it.
 
 ## PyS60 rules the server follows
@@ -141,7 +141,7 @@ phone, not in a manual:
 1. Add `phone/devices/<name>.py` with the screen size, touch flag and key map
    (py2.2 syntax), and the same data to `profiles/<name>.json`.
 2. Register it in `phone/devices/__init__.py` if it needs a non-default profile.
-3. Run it: `sydb shell info` must report the new profile and screen size. If
+3. Run it: `symdb shell info` must report the new profile and screen size. If
    the OS generation differs (S60 5th Edition, Symbian^3), add a platform
    adapter instead and pick it with `phone/platforms/__init__.py`.
 

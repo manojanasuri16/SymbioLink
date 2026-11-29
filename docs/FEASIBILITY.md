@@ -67,7 +67,7 @@ goes through the app's own SwEvent, which is why the install needs Open4All.
 `w32std.h` and needs no capability. PyS60's `graphics.screenshot()` exists in
 the 1.4.5 resource files (`graphics.py` exposes it, `_graphics` implements it),
 so there are **two independent paths**: the native one for control and speed,
-the PyS60 one as a fallback. `sydb caps` reports which one is in use
+the PyS60 one as a fallback. `symdb caps` reports which one is in use
 (`ok` vs `degraded`).
 
 Frame size for this phone: 240x320 RGB16 = 153,600 raw bytes per frame.
@@ -115,13 +115,13 @@ What is verified:
    It is not used.
 2. The second CDC-ACM pair (interfaces 3/4) has `bInterfaceProtocol 255`
    (vendor). Linux `cdc_acm` skips such interfaces, so
-   `src/symbiolink/data/70-symbiolink.rules` (`sydb setup-udev`) adds the Nokia id to `cdc_acm`'s `new_id`;
+   `src/symbiolink/data/70-symbiolink.rules` (`symdb setup-udev`) adds the Nokia id to `cdc_acm`'s `new_id`;
    the port then appears as `/dev/ttyACM1`. The same rule grants the logged-in
    user access (`uaccess`).
 3. On the phone, `symbiolink_usb.exe` (UID `0xE7A3D5F8`) opens `ACM::1` and relays the
    bytes to the server on `127.0.0.1:47020`. It closes the TCP session when the
    PC drops DTR. The stream is plain SL/1, so the protocol does not change.
-4. `sydb connect --usb` and `symcast --usb` auto-detect the port (pick
+4. `symdb connect --usb` and `symcast --usb` auto-detect the port (pick
    `ttyACM1` in 0.65 s).
 
 Measured over the cable: push 132 KB/s, pull 257 KB/s, request round trip median
@@ -157,6 +157,6 @@ taken. The Nokia network interface (`usbpn0`) was not used.
 
 - Can `usbpn0` be brought up with an address the app can bind to? (Not needed
   for the relay; left open.)
-- Is there any public path to the Software Install API for `sydb install`?
+- Is there any public path to the Software Install API for `symdb install`?
 - Does the USB relay work on other Nokia S60 3rd Edition handsets in PC Suite
   mode? Only the N79 has been tried.

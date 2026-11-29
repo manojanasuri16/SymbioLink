@@ -1,4 +1,4 @@
-"""sydb - ADB-style device management for Symbian phones running the
+"""symdb - ADB-style device management for Symbian phones running the
 SymbioLink device server.
 
 Phase 1 commands: devices, connect, disconnect, caps, shell info|battery|ls,
@@ -38,8 +38,8 @@ def udev_rule_path():
 
 
 def target_from_args(args):
-    """-s host[:port] > $SYDB_DEVICE > last connect > single discovered phone."""
-    spec = args.device or os.environ.get("SYDB_DEVICE")
+    """-s host[:port] > $SYMDB_DEVICE > last connect > single discovered phone."""
+    spec = args.device or os.environ.get("SYMDB_DEVICE")
     if spec:
         return parse_spec(spec)
     last = load_state().get("last")
@@ -49,7 +49,7 @@ def target_from_args(args):
     if len(found) == 1:
         return found[0].host, found[0].port
     if not found:
-        raise SystemExit("no phone: run 'sydb devices --discover', then 'sydb connect <ip>'")
+        raise SystemExit("no phone: run 'symdb devices --discover', then 'symdb connect <ip>'")
     raise SystemExit(
         "several phones found: " + ", ".join("%s:%d" % (a.host, a.port) for a in found)
     )
@@ -195,7 +195,7 @@ def cmd_screencap(args):
 def cmd_sis_path(args):
     path = sis_path()
     if not os.path.isfile(path):
-        print("sydb: bundled SymbioLink.sis missing (%s)" % path, file=sys.stderr)
+        print("symdb: bundled SymbioLink.sis missing (%s)" % path, file=sys.stderr)
         return 1
     print(path)
     return 0
@@ -204,7 +204,7 @@ def cmd_sis_path(args):
 def cmd_install_app(args):
     local = sis_path()
     if not os.path.isfile(local):
-        print("sydb: bundled SymbioLink.sis missing (%s)" % local, file=sys.stderr)
+        print("symdb: bundled SymbioLink.sis missing (%s)" % local, file=sys.stderr)
         return 1
     remote = args.to
     if remote.endswith("/") or remote.endswith("\\"):
@@ -242,7 +242,7 @@ def cmd_setup_udev(args):
         for cmd in cmds:
             print(" ".join(cmd))
         print()
-        print("# or let sydb run these: sydb setup-udev --install")
+        print("# or let symdb run these: symdb setup-udev --install")
         return 0
     if not args.yes:
         print("will run:")
@@ -258,15 +258,15 @@ def cmd_setup_udev(args):
     for cmd in cmds:
         rc = subprocess.call(cmd)
         if rc != 0:
-            print("sydb: %s failed (exit %d)" % (" ".join(cmd), rc), file=sys.stderr)
+            print("symdb: %s failed (exit %d)" % (" ".join(cmd), rc), file=sys.stderr)
             return rc
     print("installed %s; unplug and replug the phone" % UDEV_DEST)
     return 0
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog="sydb", description=__doc__)
-    parser.add_argument("--version", action="version", version="sydb " + __version__)
+    parser = argparse.ArgumentParser(prog="symdb", description=__doc__)
+    parser.add_argument("--version", action="version", version="symdb " + __version__)
     parser.add_argument("-s", "--device", help="host[:port], usb or usb:/dev/ttyACMn (before the command)")
     parser.add_argument("--timeout", type=float, default=8.0)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -329,10 +329,10 @@ def main(argv=None):
     try:
         return args.func(args)
     except (RemoteError, proto.ProtocolError) as exc:
-        print("sydb: %s" % exc, file=sys.stderr)
+        print("symdb: %s" % exc, file=sys.stderr)
         return 2
     except OSError as exc:
-        print("sydb: connection failed: %s" % exc, file=sys.stderr)
+        print("symdb: connection failed: %s" % exc, file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130

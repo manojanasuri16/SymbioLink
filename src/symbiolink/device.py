@@ -64,7 +64,7 @@ class Device:
         return bytes(out)
 
     # -------------------------------------------------------------------- verbs
-    def hello(self, client="sydb"):
+    def hello(self, client="symdb"):
         info = self.request("hello", client=client, proto=PROTO_VERSION)
         self.hello_info = info
         return info

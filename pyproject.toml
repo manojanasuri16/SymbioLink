@@ -1,7 +1,7 @@
 [project]
 name = "symbiolink"
 dynamic = ["version"]
-description = "adb + scrcpy for Symbian S60v3 phones (Nokia N79): sydb CLI and symcast screen mirror over Wi-Fi or USB"
+description = "adb + scrcpy for Symbian S60v3 phones (Nokia N79): symdb CLI and symcast screen mirror over Wi-Fi or USB"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
@@ -36,7 +36,7 @@ Repository = "https://github.com/manojanasuri16/SymbioLink"
 Issues = "https://github.com/manojanasuri16/SymbioLink/issues"
 
 [project.scripts]
-sydb = "symbiolink.cli:main"
+symdb = "symbiolink.cli:main"
 symcast = "symbiolink.symcast:main"
 
 [build-system]

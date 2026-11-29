@@ -30,7 +30,7 @@ PC                                            phone
 ```
 
 `device` is the same object `info` returns; `caps` is the same object `caps`
-returns. Sent by `sydb connect` and by every `Device.connect()`.
+returns. Sent by `symdb connect` and by every `Device.connect()`.
 
 ### `caps`
 
@@ -189,9 +189,9 @@ drops DTR/RTS (closing the tty) or the server drops it. Log:
 
 On the PC, `SerialTransport` opens the `/dev/ttyACM*` whose USB parent has
 idVendor 0421 (raw mode, stdlib only), probing each with `hello` when there
-are several: `sydb connect --usb [DEV]`, `sydb -s usb ...`,
-`sydb -s usb:/dev/ttyACM1 ...`, `symcast --usb [DEV]`.
+are several: `symdb connect --usb [DEV]`, `symdb -s usb ...`,
+`symdb -s usb:/dev/ttyACM1 ...`, `symcast --usb [DEV]`.
 
-Linux needs `src/symbiolink/data/70-symbiolink.rules` (`sydb setup-udev`). It makes `cdc_acm` bind the
+Linux needs `src/symbiolink/data/70-symbiolink.rules` (`symdb setup-udev`). It makes `cdc_acm` bind the
 vendor-protocol port (so it appears as `/dev/ttyACM1`) and grants the logged-in
 user access. Without it no serial port is found.

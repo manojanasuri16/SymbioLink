@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline tests: SL/1 framing plus the full sydb client path against a fake
+"""Offline tests: SL/1 framing plus the full symdb client path against a fake
 phone. Runs with plain python3, no hardware and no third-party packages.
 
     python3 tests/test_proto.py
@@ -232,7 +232,7 @@ class SerialTransportErrors(unittest.TestCase):
             transport.glob.glob = orig_glob
 
 
-class SydbCli(unittest.TestCase):
+class SymdbCli(unittest.TestCase):
     """The real executable, run as a user would run it."""
 
     def setUp(self):

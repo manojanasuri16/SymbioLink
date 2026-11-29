@@ -1,6 +1,6 @@
 # SL/1 wire format
 
-Transport-agnostic byte stream protocol between `sydb`/`symcast` (PC) and
+Transport-agnostic byte stream protocol between `symdb`/`symcast` (PC) and
 the phone's server. It carries no transport assumptions: anything that moves
 bytes can carry it. Command semantics are in [../docs/PROTOCOL.md](../docs/PROTOCOL.md).
 
@@ -60,7 +60,7 @@ learn who connected and the PC must not wait to be told.
 A `hello` exchange, bytes on the wire:
 
 ```
-REQ  [53 4c 01 00 | 00 00 00 01 | 00 00 00 1a | crc32…] {"op":"hello","args":{"client":"sydb","proto":1}}
+REQ  [53 4c 01 00 | 00 00 00 01 | 00 00 00 1a | crc32…] {"op":"hello","args":{"client":"symdb","proto":1}}
 RES  [53 4c 01 01 | 00 00 00 01 | 00 00 00 d2 | crc32…] {"ok":true,"proto":1,"server":"…","device":{…},"caps":{…}}
 ```
 

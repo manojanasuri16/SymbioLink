@@ -17,7 +17,7 @@ N79, firmware 10.045 (RM-348), server 0.3.5, on 2026-11-29.
 |---|---|
 | SL/1 framing, PC side | `python3 tests/test_proto.py` - 14 tests pass |
 | SL/1 framing, phone side (pure-Python CRC32, no `struct`) | `python2 tests/test_phone_server.py` - 23 tests pass |
-| `sydb`: devices, connect, disconnect, caps, shell info/battery/ls, push, pull, screencap | CLI tests above run the real executable against the fake phone |
+| `symdb`: devices, connect, disconnect, caps, shell info/battery/ls, push, pull, screencap | CLI tests above run the real executable against the fake phone |
 | Fake phone for development (`tests/fake_phone.py`) | used by every test above |
 | Device command handlers with capability reporting | `test_phone_server.py` (`handlers.Handlers` against a fake platform) |
 | `symcast` viewer, offline (PyQt5) | `tests/test_symcast.py` OK; `symcast --fake` receives frames, and the keys it sends are logged by the fake phone |
@@ -31,12 +31,12 @@ N79, firmware 10.045 (RM-348), server 0.3.5, on 2026-11-29.
 
 | Item | Evidence |
 |---|---|
-| Connect, hello, caps, info, battery over Wi-Fi (192.168.x, TCP 47020) | `sydb connect` / `caps` / `shell info` / `shell battery` on the phone |
+| Connect, hello, caps, info, battery over Wi-Fi (192.168.x, TCP 47020) | `symdb connect` / `caps` / `shell info` / `shell battery` on the phone |
 | Connect, hello, caps, info, battery over USB | same commands with `connect --usb` (`/dev/ttyACM1`, found in 0.65 s) |
 | Install `SymbioLink.sis` on the N79 | installed from Files; the app starts and shows its status screen |
 | Server starts and binds 47020 | app screen shows listening; the PC connects |
 | USB relay (`symbiolink_usb.exe`, UID `0xE7A3D5F8`) | opens `ACM::1` and relays to `127.0.0.1:47020`; the TCP session closes when the PC drops DTR |
-| USB in PC Suite mode, PC side | `src/symbiolink/data/70-symbiolink.rules` (`sydb setup-udev`) gives `/dev/ttyACM1` with user access; `sydb`/`symcast --usb` pick it |
+| USB in PC Suite mode, PC side | `src/symbiolink/data/70-symbiolink.rules` (`symdb setup-udev`) gives `/dev/ttyACM1` with user access; `symdb`/`symcast --usb` pick it |
 | Switching USB and Wi-Fi | a new client replaces a stale one, both ways |
 | Push and pull, `ls`, `mkdir`, `rm` | 100 KB round trip byte-identical |
 | SIS pushed over the bridge and installed | install confirmed on the phone UI (the install itself is not silent) |
@@ -66,10 +66,10 @@ the N79 yet, or the 0.3.5 run did not record it.
 
 | Item | Why it is pending | How it will be closed |
 |---|---|---|
-| `screencap` from the device (`sydb screencap`) | not recorded in the 0.3.5 run | save a JPEG, check it is 240x320 |
+| `screencap` from the device (`symdb screencap`) | not recorded in the 0.3.5 run | save a JPEG, check it is 240x320 |
 | `screen.frame` (single frame) | the stream path is proven; the single-frame request is not recorded | frame received, 240x320 JPEG |
-| Native capture path (`source: native`) | the stream runs on the phone; the `source` reported by `caps` was not recorded | `sydb caps` shows `ok` + `source: native` |
-| Announcement received by the PC (`devices --discover`) | not recorded in the 0.3.5 run | `sydb devices --discover` lists the phone |
+| Native capture path (`source: native`) | the stream runs on the phone; the `source` reported by `caps` was not recorded | `symdb caps` shows `ok` + `source: native` |
+| Announcement received by the PC (`devices --discover`) | not recorded in the 0.3.5 run | `symdb devices --discover` lists the phone |
 | `symcast --discover` | not recorded | discovery finds the phone |
 | `symcast --record` | needs ffmpeg and a run | MJPEG AVI plays back |
 | `D:\` writable from the server | not recorded | write a test file to the card |
@@ -83,7 +83,7 @@ the N79 yet, or the 0.3.5 run did not record it.
 | Touch injection (S60 5th Edition / Symbian^3) | a device with a touchscreen; the same `SwEvent` route as key injection |
 | Process listing (`shell ps`) | native helper using `TFindProcess` |
 | App list / launch / kill (`apps`, `shell am`) | native helper using `RApaLsSession` (list/start need no capability; kill needs `PowerMgmt`) |
-| `sydb install` / `uninstall` | no public Software Install API; the installer UI is the only documented route |
+| `symdb install` / `uninstall` | no public Software Install API; the installer UI is the only documented route |
 | Silent SIS install from the bridge | the same; installs are confirmed on the phone |
 | Install to a different drive than Python for S60 | needs an `rscfix` helper built for this app id (RetroSend/RetroTorch have one; not ported yet) |
 
@@ -104,7 +104,7 @@ Phases 2 and 3 are done for the N79 (keys and stream); touch is blocked.
 - Stream capped at about 10 fps by the phone's JPEG encode.
 - Keypad autolock blocks injected keys until the phone is unlocked (LSK then `*`).
 - No process or app list yet.
-- `sydb caps` states are per device and per build: a phone without
+- `symdb caps` states are per device and per build: a phone without
   `_symbiolink.pyd` reports `degraded` for screen capture.
 - `input` reports `ok` only when the running process holds `SwEvent`; a
   self-signed install on a stock phone reports `blocked`.

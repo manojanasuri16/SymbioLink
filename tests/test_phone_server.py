@@ -107,7 +107,7 @@ class Crc(unittest.TestCase):
         import binascii
         import random
         cases = ['', 'a', '{"op":"hello"}',
-                 '{"op":"hello","args":{"client":"sydb","proto":1}}']
+                 '{"op":"hello","args":{"client":"symdb","proto":1}}']
         rand = random.Random(1234)
         for length in range(0, 200):
             cases.append(''.join(chr(rand.randint(0, 255)) for _ in range(length)))
@@ -119,7 +119,7 @@ class Crc(unittest.TestCase):
     def test_pair_matches_binascii(self):
         import binascii
         for text in ['', 'a', '{"op":"hello"}',
-                     '{"op":"hello","args":{"client":"sydb","proto":1}}']:
+                     '{"op":"hello","args":{"client":"symdb","proto":1}}']:
             ref = binascii.crc32(text) & 0xFFFFFFFF
             self.assertEqual(proto.crc32_pair(text), ((ref >> 16) & 0xFFFF, ref & 0xFFFF))
 
@@ -164,8 +164,8 @@ class Crc(unittest.TestCase):
 
     def test_known_value(self):
         self.assertEqual(proto.crc32('{"op":"hello"}') & 0xFFFFFFFF, 0x4f11dbf1)
-        self.assertEqual(proto.crc32('{"op":"hello","args":{"client":"sydb","proto":1}}')
-                         & 0xFFFFFFFF, 0xe78c887e)
+        self.assertEqual(proto.crc32('{"op":"hello","args":{"client":"symdb","proto":1}}')
+                         & 0xFFFFFFFF, 0x9674022f)
 
 
 class Framing(unittest.TestCase):
