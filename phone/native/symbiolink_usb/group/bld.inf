@@ -2,4 +2,4 @@ PRJ_PLATFORMS
 GCCE
 
 PRJ_MMPFILES
-sbusb.mmp
+symbiolink_usb.mmp

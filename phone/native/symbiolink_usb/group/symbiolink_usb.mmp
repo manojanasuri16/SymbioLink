@@ -1,12 +1,12 @@
-// sbusb.exe: USB CDC-ACM <-> TCP 127.0.0.1:47020 relay for SymbioLink
-// (see ../src/sbusb.cpp). No UI; started by the PyS60 server with
-// e32.start_exe(u'sbusb.exe', u'').
+// symbiolink_usb.exe: USB CDC-ACM <-> TCP 127.0.0.1:47020 relay for SymbioLink
+// (see ../src/symbiolink_usb.cpp). No UI; started by the PyS60 server with
+// e32.start_exe(u'symbiolink_usb.exe', u'').
 //
 // Capabilities: LocalServices for the ECACM port (C32 policy), NetworkServices
 // for the loopback TCP socket, Read/WriteUserData for the log file. CommDD is
 // a system capability that C32 may demand when the comm module loads its
 // device drivers on this firmware; it self-signs on an Open4All phone.
-TARGET          sbusb.exe
+TARGET          symbiolink_usb.exe
 TARGETTYPE      exe
 UID             0x100039CE 0xE7A3D5F8
 SECUREID        0xE7A3D5F8
@@ -17,6 +17,6 @@ EPOCHEAPSIZE    0x1000 0x100000
 
 SYSTEMINCLUDE   \epoc32\include
 SOURCEPATH      ..\src
-SOURCE          sbusb.cpp
+SOURCE          symbiolink_usb.cpp
 
 LIBRARY         euser.lib c32.lib esock.lib insock.lib efsrv.lib

@@ -1,30 +1,40 @@
-#!/usr/bin/env python3
 """sydb - ADB-style device management for Symbian phones running the
 SymbioLink device server.
 
 Phase 1 commands: devices, connect, disconnect, caps, shell info|battery|ls,
-push, pull, screencap. Everything else is listed as pending/blocked in
-docs/CHECKLIST.md - nothing here pretends to work.
+push, pull, screencap, plus setup helpers: setup-udev, install-app, sis-path.
+Everything else is listed as pending/blocked in docs/CHECKLIST.md - nothing
+here pretends to work.
 """
 
 import argparse
 import json
 import os
+import subprocess
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
-
-from symbiolink import discover, proto  # noqa: E402
-from symbiolink.device import (  # noqa: E402
+from symbiolink import __version__, discover, proto
+from symbiolink.device import (
     RemoteError,
     connect,
     is_usb_spec,
     load_state,
     save_state,
 )
-from symbiolink.transport import DEFAULT_PORT  # noqa: E402
+from symbiolink.transport import DEFAULT_PORT
 
-VERSION = "0.1.0"
+DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+UDEV_RULE = "70-symbiolink.rules"
+UDEV_DEST = "/etc/udev/rules.d/" + UDEV_RULE
+
+
+def sis_path():
+    """The SymbioLink.sis phone installer bundled with this package."""
+    return os.path.join(DATA_DIR, "SymbioLink.sis")
+
+
+def udev_rule_path():
+    return os.path.join(DATA_DIR, UDEV_RULE)
 
 
 def target_from_args(args):
@@ -182,9 +192,81 @@ def cmd_screencap(args):
     return 0
 
 
+def cmd_sis_path(args):
+    path = sis_path()
+    if not os.path.isfile(path):
+        print("sydb: bundled SymbioLink.sis missing (%s)" % path, file=sys.stderr)
+        return 1
+    print(path)
+    return 0
+
+
+def cmd_install_app(args):
+    local = sis_path()
+    if not os.path.isfile(local):
+        print("sydb: bundled SymbioLink.sis missing (%s)" % local, file=sys.stderr)
+        return 1
+    remote = args.to
+    if remote.endswith("/") or remote.endswith("\\"):
+        remote = remote + "SymbioLink.sis"
+    dev = open_device(args)
+    try:
+        sent = dev.write_file(remote, local_path=local)
+    finally:
+        dev.close()
+    print("pushed SymbioLink.sis -> %s (%d bytes)" % (remote, sent))
+    if remote.upper().startswith("C:\\DATA\\"):
+        print("open Files > Phone memory > %s on the phone to install"
+              % remote[len("C:\\Data\\"):])
+    else:
+        print("open %s in Files on the phone to install" % remote)
+    return 0
+
+
+def cmd_setup_udev(args):
+    rule = udev_rule_path()
+    if not sys.platform.startswith("linux"):
+        print("setup-udev is only needed on Linux; other systems need no rule "
+              "(the USB cable transport is only supported on Linux for now)")
+        return 0
+    cmds = [
+        ["sudo", "install", "-m644", rule, UDEV_DEST],
+        ["sudo", "udevadm", "control", "--reload"],
+    ]
+    if not args.install:
+        print("# %s (bundled at %s)" % (UDEV_RULE, rule))
+        with open(rule, encoding="utf-8") as fh:
+            print(fh.read().rstrip())
+        print()
+        print("# install it (then unplug and replug the phone):")
+        for cmd in cmds:
+            print(" ".join(cmd))
+        print()
+        print("# or let sydb run these: sydb setup-udev --install")
+        return 0
+    if not args.yes:
+        print("will run:")
+        for cmd in cmds:
+            print("  " + " ".join(cmd))
+        try:
+            answer = input("continue? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("aborted")
+            return 1
+    for cmd in cmds:
+        rc = subprocess.call(cmd)
+        if rc != 0:
+            print("sydb: %s failed (exit %d)" % (" ".join(cmd), rc), file=sys.stderr)
+            return rc
+    print("installed %s; unplug and replug the phone" % UDEV_DEST)
+    return 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="sydb", description=__doc__)
-    parser.add_argument("--version", action="version", version="sydb " + VERSION)
+    parser.add_argument("--version", action="version", version="sydb " + __version__)
     parser.add_argument("-s", "--device", help="host[:port], usb or usb:/dev/ttyACMn (before the command)")
     parser.add_argument("--timeout", type=float, default=8.0)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -225,6 +307,19 @@ def build_parser():
     p = sub.add_parser("screencap", help="save a JPEG screenshot")
     p.add_argument("output", nargs="?", default="screenshot.jpg")
     p.set_defaults(func=cmd_screencap)
+
+    p = sub.add_parser("install-app", help="push the bundled SymbioLink.sis to the phone")
+    p.add_argument("--to", default="C:\\Data\\SymbioLink.sis", metavar="PATH",
+                   help="destination on the phone (default C:\\Data\\SymbioLink.sis)")
+    p.set_defaults(func=cmd_install_app)
+
+    p = sub.add_parser("sis-path", help="print the path of the bundled SymbioLink.sis")
+    p.set_defaults(func=cmd_sis_path)
+
+    p = sub.add_parser("setup-udev", help="show (or --install) the Linux udev rule for USB")
+    p.add_argument("--install", action="store_true", help="run the sudo commands")
+    p.add_argument("-y", "--yes", action="store_true", help="do not ask for confirmation")
+    p.set_defaults(func=cmd_setup_udev)
 
     return parser
 

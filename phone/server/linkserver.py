@@ -28,7 +28,7 @@ try:
 except Exception:
     DEVICE = None
 
-VERSION = 'symbiolink 0.4.0'
+VERSION = 'symbiolink 0.4.2'
 PORT = 47020
 ANNOUNCE_PORT = 47021
 TICK = 0.4
@@ -186,15 +186,15 @@ class Bridge(object):
         c.text((6, h - 8), u'Back = exit   Select = announce', fill=0x606060)
 
     def start_usb(self):
-        # sbusb.exe relays the USB CDC-ACM port to this listener on
+        # symbiolink_usb.exe relays the USB CDC-ACM port to this listener on
         # 127.0.0.1; it is single-instance, so starting it again is harmless.
         try:
-            e32.start_exe(u'sbusb.exe', u'')
-            self.platform.usb_state = ('ok', 'relay started (sbusb.exe, '
+            e32.start_exe(u'symbiolink_usb.exe', u'')
+            self.platform.usb_state = ('ok', 'relay started (symbiolink_usb.exe, '
                                        'log E:\\symbiolink_usb_log.txt)')
             self.log(u'usb relay started')
         except Exception, e:
-            self.platform.usb_state = ('error', 'start_exe sbusb.exe: %s' % str(e))
+            self.platform.usb_state = ('error', 'start_exe symbiolink_usb.exe: %s' % str(e))
             self.log(u'usb relay failed: %s' % str(e))
 
     def toggle_announce(self):

@@ -5,7 +5,7 @@
 # are PyS60 key_codes attribute names so nothing has to be imported here (this
 # module has to stay importable on a PC for tests).
 #
-# KEYS maps the SB/1 `input.key` names to (scan code, key code). Scan codes are
+# KEYS maps the SL/1 `input.key` names to (scan code, key code). Scan codes are
 # the standard EStdKey* values from e32keys.h (what RWsSession::SimulateRawEvent
 # takes; the window server derives the key code itself), key codes are the
 # EKey* values (ENonCharacterKeyBase 0xF800 + offset) for reference and for

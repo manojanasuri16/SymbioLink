@@ -5,7 +5,7 @@ Three rules hold the project together:
 1. **The protocol knows nothing about the device.** Screen size, touch, key
    codes and API availability are reported by the phone, never assumed.
 2. **The protocol knows nothing about the transport.** Wi-Fi TCP and the USB
-   cable carry the same SB/1 bytes; a new transport must be addable without
+   cable carry the same SL/1 bytes; a new transport must be addable without
    touching commands.
 3. **Unsupported is a result, not an exception.** Every command answers with
    `ok` or with a reason, and `sydb caps` shows the whole picture.
@@ -15,50 +15,50 @@ Three rules hold the project together:
 │ sydb (CLI)          symcast (PyQt5 viewer)     │
 │      \                    /                        │
 │       symbiolink.device  (requests, data frames)    │
-│       symbiolink.proto   (SB/1 framing)             │
+│       symbiolink.proto   (SL/1 framing)             │
 │       symbiolink.transport (TCP, serial relay)     │
 └───────────────────────┬────────────────────────────┘
-                        │ SB/1 over TCP 47020 (Wi-Fi)
-                        │ or USB CDC-ACM -> sbusb.exe -> 127.0.0.1:47020
+                        │ SL/1 over TCP 47020 (Wi-Fi)
+                        │ or USB CDC-ACM -> symbiolink_usb.exe -> 127.0.0.1:47020
 ┌───────────────────────┴────────────────────────────┐
-│ sbserver.py   app UI, socket callbacks, dispatch   │
+│ linkserver.py   app UI, socket callbacks, dispatch   │
 │ handlers.py   capabilities + commands              │
 │   ├── platform adapter (s60v3.py)                  │
-│   │     ├── symbridge.pyd   (native, optional)     │
+│   │     ├── _symbiolink.pyd   (native, optional)     │
 │   │     └── PyS60 modules   (graphics, sysinfo, os)│
 │   └── device profile (n79.py)  data only           │
-│ sbusb.exe     USB relay: ACM::1 <-> 127.0.0.1:47020│
+│ symbiolink_usb.exe     USB relay: ACM::1 <-> 127.0.0.1:47020│
 └────────────────────────────────────────────────────┘
 ```
 
 ## Layers
 
-**`pc/symbiolink/proto.py` / `phone/server/proto.py`** - the SB/1 frame codec,
+**`src/symbiolink/proto.py` / `phone/server/proto.py`** - the SL/1 frame codec,
 implemented twice: `struct`/`binascii` on the PC, hand-rolled byte packing with
 a pure-Python CRC32 on the phone (PyS60 has no usable `struct`/`zlib`). The
 tests for both use the same vectors.
 
-**`pc/symbiolink/transport.py`** - the byte transports: TCP to `host:47020`, and
+**`src/symbiolink/transport.py`** - the byte transports: TCP to `host:47020`, and
 the USB serial transport (`SerialTransport`, stdlib only) that opens the
 `/dev/ttyACM*` whose USB parent has idVendor `0421`.
 
-**`pc/symbiolink/device.py`** - the request side: one JSON `REQ` out, one JSON
+**`src/symbiolink/device.py`** - the request side: one JSON `REQ` out, one JSON
 `RES` or `ERR` back, optionally followed by `DATA` frames whose length the
 response declared. `push` is `fs.write` → N data frames → `fs.write.end`, and
 the phone verifies the byte count. While a stream runs, the same connection
 carries `DATA` frames for the stream and the `RES` of other requests; they are
 told apart by seq.
 
-**`pc/sydb`** - the CLI. Target resolution order: `-s host:port`,
+**`sydb`** (`src/symbiolink/cli.py`) - the CLI. Target resolution order: `-s host:port`,
 `$SYDB_DEVICE`, the last `connect` (kept in
 `~/.config/symbiolink/state.json`), then a single discovered phone.
 
-**`pc/symcast`** - the PyQt5 viewer (0.2.0). It opens one connection, starts
+**`symcast`** (`src/symbiolink/symcast.py`, `mirror.py`) - the PyQt5 viewer (0.2.0). It opens one connection, starts
 `screen.stream`, draws the JPEG frames and sends `input.key` / `input.text` from
 the keyboard and the on-screen keypad. `--record` writes MJPEG AVI through
 ffmpeg. `--fake` runs it against `tests/fake_phone.py`.
 
-**`phone/server/sbserver.py`** - the app. Canvas status screen, a listening
+**`phone/server/linkserver.py`** - the app. Canvas status screen, a listening
 socket, one client at a time, a send queue (PyS60 `send` may be partial), UDP
 announcements every ~5 s. All I/O is callback-driveable and re-armed from a
 single `Ao_timer` tick, which is what keeps it reliable on PyS60.
@@ -67,7 +67,7 @@ single `Ao_timer` tick, which is what keeps it reliable on PyS60.
 platform for `info()`, `battery()` and `screen_image()`, so the whole command
 layer runs in `tests/test_phone_server.py` on a PC with a fake platform.
 
-**`phone/native/sbusb/`** - `sbusb.exe`, the USB relay (UID `0xE7A3D5F8`). It
+**`phone/native/symbiolink_usb/`** - `symbiolink_usb.exe`, the USB relay (UID `0xE7A3D5F8`). It
 starts automatically when the app launches (the menu item **Start USB relay**
 starts it again if needed), opens the first free CDC-ACM port (tries `ACM::0`,
 which the phone's modem holds in PC Suite mode, then `ACM::1`, which it uses), and copies bytes both
@@ -85,15 +85,15 @@ branch inside the server.
 key map, notes. `profiles/` is the machine-readable mirror used by PC tools and
 documentation.
 
-**`phone/native/symbridge/`** - the native module: `screen_size()`,
+**`phone/native/_symbiolink/`** - the native module: `screen_size()`,
 `capture(image)`, `device_facts()` (HAL + real capability list),
 `capabilities()`, and from 0.2.0 the key path: `inject_key(scan, action)` (via
 `RWsSession::SimulateRawEvent`, scan codes, needs SwEvent) and `send_char(code)`
 (via `RWsSession::SimulateKeyEvent`). Built with `abld build gcce urel`,
 installed to `\sys\bin` through the SIS.
 
-UIDs: the app is `0xE7A3D601`; the `symbridge.pyd` is `0xE7A3D5F7` (moved in
-0.2.0); `sbusb.exe` is `0xE7A3D5F8` (added in 0.3.0). The app and the pyd both
+UIDs: the app is `0xE7A3D601`; the `_symbiolink.pyd` is `0xE7A3D5F7` (moved in
+0.2.0); `symbiolink_usb.exe` is `0xE7A3D5F8` (added in 0.3.0). The app and the pyd both
 hold SwEvent. Because the pyd UID changed in 0.2.0, an 0.1.x install must be
 uninstalled before the new package goes on.
 
@@ -148,7 +148,7 @@ phone, not in a manual:
 ## Adding a transport
 
 Implement the same three calls the TCP transport has (`open`, `recv`,
-`sendall`) on the PC, and a frame source/sink on the phone. SB/1 is a byte
+`sendall`) on the PC, and a frame source/sink on the phone. SL/1 is a byte
 stream protocol with a 16-byte header, so a serial link needs no protocol change
 - only a transport that reads and writes bytes. Nothing above the transport
 layer may learn about USB or Wi-Fi.

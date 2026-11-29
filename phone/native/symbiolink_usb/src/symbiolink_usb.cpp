@@ -1,7 +1,7 @@
-// sbusb.exe - USB cable transport for SymbioLink.
+// symbiolink_usb.exe - USB cable transport for SymbioLink.
 //
 // Relays bytes between the USB CDC-ACM serial port (what the PC sees as
-// /dev/ttyACM*) and the PyS60 device server on TCP 127.0.0.1:47020. The SB/1
+// /dev/ttyACM*) and the PyS60 device server on TCP 127.0.0.1:47020. The SL/1
 // protocol passes through untouched, so the server does not know whether a
 // client came over Wi-Fi or the cable.
 //
@@ -24,11 +24,11 @@
 #include <es_enum.h>
 #include <in_sock.h>
 
-_LIT(KMutexName, "sbusb_E7A3D5F8");
+_LIT(KMutexName, "symbiolink_usb_E7A3D5F8");
 _LIT(KCsy, "ECACM");
 _LIT(KLog1, "E:\\symbiolink_usb_log.txt");
 _LIT(KLog2, "C:\\Data\\symbiolink_usb_log.txt");
-_LIT8(KVersion, "sbusb 0.3.2");
+_LIT8(KVersion, "symbiolink_usb 0.4.2");
 
 const TInt KServerPort = 47020;
 const TInt KRetryUs = 2000000;
@@ -260,24 +260,34 @@ void CRelay::OnSignals(TInt aErr, TUint aSignals)
 
 TBool CRelay::OpenSerial()
 {
-    // Unit order: ACM::0 first. On the N79 in PC Suite mode the PC sees only one
-    // ACM (ttyACM0) and it maps to ACM::0 (the AT modem, which echoes); ACM::1 is not exposed.
+    // Two passes. Pass 1: exclusive open of ACM::0..3; the first port we own
+    // is the free one (N79: ACM::0 is the modem and refuses, ACM::1 opens).
+    // Pass 2 (nothing free): shared open, but never ACM::0 - on the N82 the
+    // modem port accepts a shared open, and taking it breaks the link.
     static const TInt units[] = { 0, 1, 2, 3 };
     TBool quiet = (iRetries > 0 && (iRetries % 30) != 0);   // log ~once a minute while retrying
     iRetries++;
-    for (TUint i = 0; i < sizeof(units) / sizeof(units[0]); i++) {
-        TBuf<16> name;
-        name.Format(_L("ACM::%d"), units[i]);
-        TInt err = iPort.Open(iCommServ, name, ECommExclusive, ECommRoleDCE);
-        TInt err2 = KErrNone;
-        if (err != KErrNone) {
-            err2 = iPort.Open(iCommServ, name, ECommShared, ECommRoleDCE);
+    TInt unit = -1;
+    for (TInt pass = 0; pass < 2 && unit < 0; pass++) {
+        for (TUint i = 0; i < sizeof(units) / sizeof(units[0]); i++) {
+            if (pass == 1 && units[i] == 0)
+                continue;
+            TBuf<16> name;
+            name.Format(_L("ACM::%d"), units[i]);
+            TInt err = iPort.Open(iCommServ, name,
+                                  pass == 0 ? ECommExclusive : ECommShared, ECommRoleDCE);
+            if (!quiet || err == KErrNone)
+                Log(_L8("open ACM::%d pass %d (0=exclusive 1=shared) err=%d"),
+                    units[i], pass, err);
+            if (err == KErrNone) {
+                unit = units[i];
+                break;
+            }
         }
-        if (!quiet || (err != KErrNone && err2 == KErrNone))
-            Log(_L8("open ACM::%d exclusive err=%d shared err=%d"), units[i], err, err2);
-        if (err != KErrNone && err2 != KErrNone)
-            continue;
-
+    }
+    if (unit < 0)
+        return EFalse;
+    {
         TCommConfig cfg;
         iPort.Config(cfg);
         cfg().iRate = EBps115200;
@@ -288,12 +298,11 @@ TBool CRelay::OpenSerial()
         cfg().iTerminatorCount = 0;
         TInt cerr = iPort.SetConfig(cfg);
         TInt berr = iPort.SetReceiveBufferLength(16384);
-        Log(_L8("using ACM::%d (config err=%d rxbuf err=%d)"), units[i], cerr, berr);
+        Log(_L8("using ACM::%d (config err=%d rxbuf err=%d)"), unit, cerr, berr);
         iPortOpen = ETrue;
         iRetries = 0;
         return ETrue;
     }
-    return EFalse;
 }
 
 void CRelay::CloseSerial()
@@ -481,7 +490,7 @@ GLDEF_C TInt E32Main()
         gFs = &fs;
     TRAPD(err, MainL());
     if (err != KErrNone)
-        Log(_L8("sbusb fatal leave %d"), err);
+        Log(_L8("symbiolink_usb fatal leave %d"), err);
     gFs = NULL;
     fs.Close();
     delete cleanup;

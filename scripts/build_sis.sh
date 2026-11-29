@@ -1,8 +1,10 @@
 #!/bin/sh
-# Packages the device side into dist/SymbioLink.sis.
+# Packages the device side into src/symbiolink/data/SymbioLink.sis, the copy
+# bundled in the Python package (sydb install-app / sydb sis-path). dist/ is
+# left to `uv build` for the wheel and sdist.
 #
-#   sh scripts/build_native.sh      # optional: the native symbridge.pyd
-#   sh scripts/build_sis.sh         # -> dist/SymbioLink.sis
+#   sh scripts/build_native.sh      # optional: the native _symbiolink.pyd
+#   sh scripts/build_sis.sh         # -> src/symbiolink/data/SymbioLink.sis
 #
 # Needs Python 2 for ensymble (PyS60 apps are packaged by a Python 2 tool). By
 # default it uses the interpreter that ships with the RetroSend checkout next
@@ -24,14 +26,15 @@ CHECKER=${CHECKER:-$SIBLING/retrosend/pys60/tools/check_py22.py}
 
 UID_APP=0xE7A3D601
 VERSION=$(sed -n "s/^VERSION = 'symbiolink \([0-9.]*\)'.*/\1/p" \
-    "$ROOT/phone/server/sbserver.py" | head -1)
-[ -n "$VERSION" ] || { echo "VERSION not found in phone/server/sbserver.py" >&2; exit 1; }
+    "$ROOT/phone/server/linkserver.py" | head -1)
+[ -n "$VERSION" ] || { echo "VERSION not found in phone/server/linkserver.py" >&2; exit 1; }
 
 [ -x "$PY2" ] || { echo "no Python 2 at $PY2 (set PY2=...)" >&2; exit 1; }
 [ -f "$ENSYMBLE" ] || { echo "no ensymble at $ENSYMBLE (set ENSYMBLE=...)" >&2; exit 1; }
 
 echo "building SymbioLink $VERSION"
-mkdir -p "$ROOT/build/app" "$ROOT/dist" "$ROOT/cert"
+OUT="$ROOT/src/symbiolink/data/SymbioLink.sis"
+mkdir -p "$ROOT/build/app" "$(dirname "$OUT")" "$ROOT/cert"
 rm -rf "$ROOT/build/app"
 mkdir -p "$ROOT/build/app"
 
@@ -50,22 +53,22 @@ fi
 
 # Native helper: only the installer may write \sys\bin, so it goes in the SIS.
 EXTRAS=""
-if [ -f "$ROOT/phone/native/out/symbridge.pyd" ]; then
+if [ -f "$ROOT/phone/native/out/_symbiolink.pyd" ]; then
     mkdir -p "$ROOT/build/app/extras/sys/bin"
-    cp "$ROOT/phone/native/out/symbridge.pyd" "$ROOT/build/app/extras/sys/bin/"
+    cp "$ROOT/phone/native/out/_symbiolink.pyd" "$ROOT/build/app/extras/sys/bin/"
     EXTRAS="--extrasdir=extras"
-    echo "including symbridge.pyd (native screen capture + capability report)"
+    echo "including _symbiolink.pyd (native screen capture + capability report)"
 else
-    echo "note: no symbridge.pyd (run scripts/build_native.sh); the app falls back"
+    echo "note: no _symbiolink.pyd (run scripts/build_native.sh); the app falls back"
     echo "      to PyS60 graphics.screenshot() and reports no capability list"
 fi
-if [ -f "$ROOT/phone/native/out/sbusb.exe" ]; then
+if [ -f "$ROOT/phone/native/out/symbiolink_usb.exe" ]; then
     mkdir -p "$ROOT/build/app/extras/sys/bin"
-    cp "$ROOT/phone/native/out/sbusb.exe" "$ROOT/build/app/extras/sys/bin/"
+    cp "$ROOT/phone/native/out/symbiolink_usb.exe" "$ROOT/build/app/extras/sys/bin/"
     EXTRAS="--extrasdir=extras"
-    echo "including sbusb.exe (USB cable relay, UID 0xE7A3D5F8)"
+    echo "including symbiolink_usb.exe (USB cable relay, UID 0xE7A3D5F8)"
 else
-    echo "note: no sbusb.exe (run scripts/build_native.sh); no USB cable transport"
+    echo "note: no symbiolink_usb.exe (run scripts/build_native.sh); no USB cable transport"
 fi
 
 if [ ! -f "$ROOT/cert/symbiolink_key.pem" ]; then
@@ -79,7 +82,7 @@ if [ ! -f "$ROOT/cert/symbiolink_key.pem" ]; then
 fi
 
 # Capabilities: the user-grantable set plus SwEvent for key injection
-# (symbridge.pyd inject_key). SwEvent is a system capability: self-signed it
+# (_symbiolink.pyd inject_key). SwEvent is a system capability: self-signed it
 # installs only on a patched (Open4All) phone or with a developer certificate.
 "$PY2" "$ENSYMBLE" py2sis \
     --uid=$UID_APP \
@@ -93,7 +96,7 @@ fi
     $EXTRAS \
     --cert="$ROOT/cert/symbiolink_cert.pem" \
     --privkey="$ROOT/cert/symbiolink_key.pem" \
-    "$ROOT/build/app" "$ROOT/dist/SymbioLink.sis" </dev/null
+    "$ROOT/build/app" "$OUT" </dev/null
 
-echo "built dist/SymbioLink.sis"
-ls -l "$ROOT/dist/SymbioLink.sis"
+echo "built src/symbiolink/data/SymbioLink.sis"
+ls -l "$OUT"

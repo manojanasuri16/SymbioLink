@@ -2,16 +2,18 @@
 build/
 dist/
 phone/native/out/
-phone/native/symbridge/group/ABLD.BAT
-phone/native/symbridge/group/*.uid.*
-phone/native/symbridge/group/data/
-phone/native/symbridge/group/gcce/
-phone/native/sbusb/group/ABLD.BAT
-phone/native/sbusb/group/*.uid.*
+phone/native/_symbiolink/group/ABLD.BAT
+phone/native/_symbiolink/group/*.uid.*
+phone/native/_symbiolink/group/data/
+phone/native/_symbiolink/group/gcce/
+phone/native/symbiolink_usb/group/ABLD.BAT
+phone/native/symbiolink_usb/group/*.uid.*
 *.o
 *.dso
 *.sis
 *.sisx
+# the phone installer bundled in the Python package (scripts/build_sis.sh)
+!src/symbiolink/data/SymbioLink.sis
 
 # signing keys: never commit these
 cert/
@@ -24,3 +26,6 @@ __pycache__/
 .freebuff/
 .idea/
 .vscode/
+
+# uv
+.venv/

@@ -1,6 +1,6 @@
 # SymbioLink starter, installed as default.py by scripts/build_sis.sh.
 #
-# Deliberately tiny: it finds the app folder, then imports sbserver.py and
+# Deliberately tiny: it finds the app folder, then imports linkserver.py and
 # shows any load error on screen and in a log instead of the app silently
 # not opening. Python 2.2 compatible.
 
@@ -28,7 +28,7 @@ log('== starter running, python ' + sys.version.split(' ')[0])
 here = None
 for drive in ['C', 'E']:
     folder = drive + ':\\private\\' + UID + '\\'
-    if os.path.exists(folder + 'sbserver.py'):
+    if os.path.exists(folder + 'linkserver.py'):
         here = folder
         if folder not in sys.path:
             sys.path.insert(0, folder)
@@ -82,7 +82,7 @@ def fail(where, exc_info):
 
 
 try:
-    import sbserver
-    sbserver.main()
+    import linkserver
+    linkserver.main()
 except:
-    fail('sbserver', sys.exc_info())
+    fail('linkserver', sys.exc_info())

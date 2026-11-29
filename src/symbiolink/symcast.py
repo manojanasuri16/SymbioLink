@@ -1,25 +1,30 @@
-#!/usr/bin/env python3
 """symcast - scrcpy-style live mirror and keypad for SymbioLink phones.
 
     symcast 192.168.1.20            # real phone
     symcast --discover              # first phone announcing on the LAN
-    symcast --usb                   # USB cable (sbusb.exe relay on the phone)
-    symcast --fake                  # demo against the bundled fake phone
+    symcast --usb                   # USB cable (symbiolink_usb.exe relay on the phone)
+    symcast --fake                  # demo against the fake phone (from a clone)
 """
 
 import argparse
 import os
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+from symbiolink import __version__, discover
+from symbiolink.transport import DEFAULT_PORT
 
-from symbiolink import __version__, discover  # noqa: E402
-from symbiolink.transport import DEFAULT_PORT  # noqa: E402
+
+def _fake_phone_dir():
+    """tests/ of a source checkout (the fake phone is not part of the wheel)."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    tests = os.path.join(root, "tests")
+    if os.path.isfile(os.path.join(tests, "fake_phone.py")):
+        return tests
+    return None
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="live screen mirror for SymbioLink phones")
+    ap = argparse.ArgumentParser(prog="symcast", description="live screen mirror for SymbioLink phones")
     ap.add_argument("host", nargs="?", help="phone IP (or host:port)")
     ap.add_argument("--discover", action="store_true", help="use the first phone found by UDP discovery")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -28,7 +33,7 @@ def main(argv=None):
     ap.add_argument("--scale", type=float, default=2.0, help="initial window scale (default 2)")
     ap.add_argument("--quality", type=int, default=50, help="JPEG quality 1-100 (default 50)")
     ap.add_argument("--record", metavar="FILE", help="record to MJPEG AVI (ffmpeg) or a JPEG directory")
-    ap.add_argument("--fake", action="store_true", help="start the bundled fake phone on localhost")
+    ap.add_argument("--fake", action="store_true", help="start the fake phone on localhost (source checkout only)")
     ap.add_argument("--version", action="version", version="symcast " + __version__)
     args = ap.parse_args(argv)
 
@@ -40,7 +45,10 @@ def main(argv=None):
         host, p = host.rsplit(":", 1)
         port = int(p)
     if args.fake:
-        sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tests"))
+        tests = _fake_phone_dir()
+        if not tests:
+            ap.error("--fake needs a source checkout (git clone, then: uv run symcast --fake)")
+        sys.path.insert(0, tests)
         from fake_phone import FakePhone
         fake = FakePhone("/tmp/symbiolink-fake", port).start()
         host = "127.0.0.1"

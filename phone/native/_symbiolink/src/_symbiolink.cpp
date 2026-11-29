@@ -1,5 +1,5 @@
 /*
- * symbridge.pyd - the parts of SymbioLink that Python cannot reach.
+ * _symbiolink.pyd - the parts of SymbioLink that Python cannot reach.
  *
  *   screen_size()        -> (width, height) from HAL, else the WS screen device
  *   capture(image)       -> 0 or a negative Symbian error code
@@ -146,7 +146,7 @@ static TInt DoSendChar(TInt aCode)
 
 /* ----------------------------------------------------------- python API */
 
-static PyObject* sb_inject_key(PyObject*, PyObject* args)
+static PyObject* sl_inject_key(PyObject*, PyObject* args)
 {
     int scan = 0, action = 0;
     if (!PyArg_ParseTuple(args, "i|i", &scan, &action)) return NULL;
@@ -160,7 +160,7 @@ static PyObject* sb_inject_key(PyObject*, PyObject* args)
     return Py_BuildValue("i", (int)res);
 }
 
-static PyObject* sb_send_char(PyObject*, PyObject* args)
+static PyObject* sl_send_char(PyObject*, PyObject* args)
 {
     int code = 0;
     if (!PyArg_ParseTuple(args, "i", &code)) return NULL;
@@ -174,7 +174,7 @@ static PyObject* sb_send_char(PyObject*, PyObject* args)
 }
 
 
-static PyObject* sb_screen_size(PyObject*, PyObject*)
+static PyObject* sl_screen_size(PyObject*, PyObject*)
 {
     TInt w = 0, h = 0;
     TInt e = HAL::Get(HALData::EDisplayXPixels, w);
@@ -196,7 +196,7 @@ static PyObject* sb_screen_size(PyObject*, PyObject*)
     return Py_BuildValue("(ii)", (int)w, (int)h);
 }
 
-static PyObject* sb_capture(PyObject*, PyObject* args)
+static PyObject* sl_capture(PyObject*, PyObject* args)
 {
     PyObject* image = NULL;
     if (!PyArg_ParseTuple(args, "O", &image)) return NULL;
@@ -211,7 +211,7 @@ static PyObject* sb_capture(PyObject*, PyObject* args)
     return Py_BuildValue("i", (int)captured);
 }
 
-static PyObject* sb_capabilities(PyObject*, PyObject*)
+static PyObject* sl_capabilities(PyObject*, PyObject*)
 {
     TBool held[32];
     TInt e = KErrGeneral;
@@ -235,7 +235,7 @@ static PyObject* sb_capabilities(PyObject*, PyObject*)
     return tuple;
 }
 
-static PyObject* sb_device_facts(PyObject*, PyObject*)
+static PyObject* sl_device_facts(PyObject*, PyObject*)
 {
     TInt w = 0, h = 0, uid = 0, ramFree = 0, mode = -1;
     HAL::Get(HALData::EDisplayXPixels, w);
@@ -271,7 +271,7 @@ static PyObject* sb_device_facts(PyObject*, PyObject*)
     PyDict_SetItemString(facts, "machine_uid", v);
     Py_DECREF(v);
 
-    PyObject* caps = sb_capabilities(NULL, NULL);
+    PyObject* caps = sl_capabilities(NULL, NULL);
     if (caps) {
         PyDict_SetItemString(facts, "capabilities", caps);
         Py_DECREF(caps);
@@ -281,27 +281,27 @@ static PyObject* sb_device_facts(PyObject*, PyObject*)
 
 // crc32(data) -> (hi16, lo16). Same IEEE CRC as zlib.crc32; split in two
 // halves because Python 2.2 on the phone has no cheap 32-bit unsigned ints.
-static TUint32 sb_crc_table[256];
-static TBool sb_crc_ready = EFalse;
+static TUint32 sl_crc_table[256];
+static TBool sl_crc_ready = EFalse;
 
-static PyObject* sb_crc32(PyObject*, PyObject* args)
+static PyObject* sl_crc32(PyObject*, PyObject* args)
 {
     const unsigned char* data = NULL;
     int len = 0;
     if (!PyArg_ParseTuple(args, "s#", &data, &len))
         return NULL;
-    if (!sb_crc_ready) {
+    if (!sl_crc_ready) {
         for (TUint32 n = 0; n < 256; n++) {
             TUint32 c = n;
             for (int k = 0; k < 8; k++)
                 c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-            sb_crc_table[n] = c;
+            sl_crc_table[n] = c;
         }
-        sb_crc_ready = ETrue;
+        sl_crc_ready = ETrue;
     }
     TUint32 crc = 0xFFFFFFFFu;
     for (int i = 0; i < len; i++)
-        crc = sb_crc_table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+        crc = sl_crc_table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
     crc ^= 0xFFFFFFFFu;
     return Py_BuildValue("(ii)", (int)(crc >> 16), (int)(crc & 0xFFFF));
 }
@@ -309,7 +309,7 @@ static PyObject* sb_crc32(PyObject*, PyObject* args)
 // is_foreground() -> 1 if the focused window group belongs to this process,
 // 0 if not, negative Symbian error. Used so the End key only takes the
 // "menu first" detour when End would close the bridge itself.
-static PyObject* sb_is_foreground(PyObject*, PyObject*)
+static PyObject* sl_is_foreground(PyObject*, PyObject*)
 {
     TInt e = OpenScreen();
     if (e != KErrNone) return Py_BuildValue("i", (int)e);
@@ -330,21 +330,21 @@ static PyObject* sb_is_foreground(PyObject*, PyObject*)
     return Py_BuildValue("i", mine ? 1 : 0);
 }
 
-static const PyMethodDef sb_methods[] = {
-    {"is_foreground", (PyCFunction)sb_is_foreground, METH_VARARGS, NULL},
-    {"crc32",         (PyCFunction)sb_crc32,         METH_VARARGS, NULL},
-    {"screen_size",   (PyCFunction)sb_screen_size,   METH_VARARGS, NULL},
-    {"capture",       (PyCFunction)sb_capture,       METH_VARARGS, NULL},
-    {"capabilities",  (PyCFunction)sb_capabilities,  METH_VARARGS, NULL},
-    {"device_facts",  (PyCFunction)sb_device_facts,  METH_VARARGS, NULL},
-    {"inject_key",    (PyCFunction)sb_inject_key,    METH_VARARGS, NULL},
-    {"send_char",     (PyCFunction)sb_send_char,     METH_VARARGS, NULL},
+static const PyMethodDef sl_methods[] = {
+    {"is_foreground", (PyCFunction)sl_is_foreground, METH_VARARGS, NULL},
+    {"crc32",         (PyCFunction)sl_crc32,         METH_VARARGS, NULL},
+    {"screen_size",   (PyCFunction)sl_screen_size,   METH_VARARGS, NULL},
+    {"capture",       (PyCFunction)sl_capture,       METH_VARARGS, NULL},
+    {"capabilities",  (PyCFunction)sl_capabilities,  METH_VARARGS, NULL},
+    {"device_facts",  (PyCFunction)sl_device_facts,  METH_VARARGS, NULL},
+    {"inject_key",    (PyCFunction)sl_inject_key,    METH_VARARGS, NULL},
+    {"send_char",     (PyCFunction)sl_send_char,     METH_VARARGS, NULL},
     {NULL, NULL, 0, NULL}
 };
 
 extern "C" {
-DL_EXPORT(void) initsymbridge(void)
+DL_EXPORT(void) init_symbiolink(void)
 {
-    Py_InitModule("symbridge", (PyMethodDef*)sb_methods);
+    Py_InitModule("_symbiolink", (PyMethodDef*)sl_methods);
 }
 }

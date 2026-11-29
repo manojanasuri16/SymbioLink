@@ -299,7 +299,7 @@ class UsbCapability(unittest.TestCase):
         self.assertEqual(self.p.extra_capabilities()['usb']['state'], 'unverified')
 
     def test_reports_relay_state(self):
-        self.p.usb_state = ('ok', 'relay started (sbusb.exe)')
+        self.p.usb_state = ('ok', 'relay started (symbiolink_usb.exe)')
         usb = self.p.extra_capabilities()['usb']
         self.assertEqual(usb['state'], 'ok')
         self.assertTrue(usb['detail'].find('relay started') >= 0)

@@ -1,0 +1,44 @@
+name: Tests
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.12"]
+    env:
+      QT_QPA_PLATFORM: offscreen
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Install project (PyQt5 wheels included)
+        run: uv sync --python ${{ matrix.python-version }}
+
+      - name: Qt runtime libraries
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libxkbcommon0 libgl1
+
+      # tests/test_phone_server.py covers the phone side and needs Python 2.7,
+      # which actions/setup-python no longer provides; pytest skips it there.
+      # Run it locally with a python2 (see README "Tests").
+      - name: Run tests
+        run: uv run pytest -v

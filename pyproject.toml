@@ -1,0 +1,75 @@
+[project]
+name = "symbiolink"
+dynamic = ["version"]
+description = "adb + scrcpy for Symbian S60v3 phones (Nokia N79): sydb CLI and symcast screen mirror over Wi-Fi or USB"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [
+    { name = "Manoj Anasuri", email = "manojanasuri16@gmail.com" },
+]
+keywords = [
+    "symbian", "s60", "nokia", "n79", "n82", "adb", "scrcpy",
+    "screen-mirror", "pys60", "retro",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: System :: Hardware",
+    "Topic :: Communications",
+    "Topic :: Utilities",
+]
+dependencies = [
+    "PyQt5>=5.15",
+]
+
+[project.urls]
+Homepage = "https://github.com/manojanasuri16/SymbioLink"
+Repository = "https://github.com/manojanasuri16/SymbioLink"
+Issues = "https://github.com/manojanasuri16/SymbioLink/issues"
+
+[project.scripts]
+sydb = "symbiolink.cli:main"
+symcast = "symbiolink.symcast:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/symbiolink/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/symbiolink"]
+# SymbioLink.sis is a build artifact (ignored by *.sis); ship it anyway.
+artifacts = ["src/symbiolink/data/SymbioLink.sis"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/",
+    "/tests/",
+    "/docs/",
+    "/phone/devices/n79.py",  # key table the fake phone in tests/ imports
+    "/README.md",
+    "/LICENSE",
+    "/pyproject.toml",
+]
+artifacts = ["src/symbiolink/data/SymbioLink.sis"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    # the fake phone draws real 240x320 test frames with Pillow
+    "pillow>=10.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

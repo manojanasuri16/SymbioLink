@@ -15,16 +15,16 @@ N79, firmware 10.045 (RM-348), server 0.3.5, on 2026-11-29.
 
 | Item | Evidence |
 |---|---|
-| SB/1 framing, PC side | `python3 tests/test_proto.py` - 14 tests pass |
-| SB/1 framing, phone side (pure-Python CRC32, no `struct`) | `python2 tests/test_phone_server.py` - 23 tests pass |
+| SL/1 framing, PC side | `python3 tests/test_proto.py` - 14 tests pass |
+| SL/1 framing, phone side (pure-Python CRC32, no `struct`) | `python2 tests/test_phone_server.py` - 23 tests pass |
 | `sydb`: devices, connect, disconnect, caps, shell info/battery/ls, push, pull, screencap | CLI tests above run the real executable against the fake phone |
 | Fake phone for development (`tests/fake_phone.py`) | used by every test above |
 | Device command handlers with capability reporting | `test_phone_server.py` (`handlers.Handlers` against a fake platform) |
-| `symcast` viewer, offline (PyQt5) | `tests/test_symcast.py` OK; `pc/symcast --fake` receives frames, and the keys it sends are logged by the fake phone |
+| `symcast` viewer, offline (PyQt5) | `tests/test_symcast.py` OK; `symcast --fake` receives frames, and the keys it sends are logged by the fake phone |
 | Python 2.2 syntax compliance | `sh scripts/check_py22.sh` → `Python 2.2 check: OK` |
-| Native `symbridge.pyd` and `sbusb.exe` compile | `sh scripts/build_native.sh` (`.pyd` measured at 5,135 bytes for the Phase 1 build, GCCE 3.4.3) |
+| Native `_symbiolink.pyd` and `symbiolink_usb.exe` compile | `sh scripts/build_native.sh` (`.pyd` measured at 5,135 bytes for the Phase 1 build, GCCE 3.4.3) |
 | `.sis` packaging with the native module inside | `sh scripts/build_sis.sh` → `dist/SymbioLink.sis` (23,924 bytes for the Phase 1 build) |
-| UDP discovery (PC side) | exercised by `Device`/CLI tests, announcement format in `protocol/symproto.md` |
+| UDP discovery (PC side) | exercised by `Device`/CLI tests, announcement format in `protocol/slproto.md` |
 | USB enumeration in PC Suite mode | `lsusb`: `0421:0187`, 12 interfaces, vendor-specific channel + CDC-ACM pairs |
 
 ### Observed on the N79 (2026-11-29, server 0.3.5)
@@ -35,8 +35,8 @@ N79, firmware 10.045 (RM-348), server 0.3.5, on 2026-11-29.
 | Connect, hello, caps, info, battery over USB | same commands with `connect --usb` (`/dev/ttyACM1`, found in 0.65 s) |
 | Install `SymbioLink.sis` on the N79 | installed from Files; the app starts and shows its status screen |
 | Server starts and binds 47020 | app screen shows listening; the PC connects |
-| USB relay (`sbusb.exe`, UID `0xE7A3D5F8`) | opens `ACM::1` and relays to `127.0.0.1:47020`; the TCP session closes when the PC drops DTR |
-| USB in PC Suite mode, PC side | `pc/udev/70-symbiolink.rules` gives `/dev/ttyACM1` with user access; `sydb`/`symcast --usb` pick it |
+| USB relay (`symbiolink_usb.exe`, UID `0xE7A3D5F8`) | opens `ACM::1` and relays to `127.0.0.1:47020`; the TCP session closes when the PC drops DTR |
+| USB in PC Suite mode, PC side | `src/symbiolink/data/70-symbiolink.rules` (`sydb setup-udev`) gives `/dev/ttyACM1` with user access; `sydb`/`symcast --usb` pick it |
 | Switching USB and Wi-Fi | a new client replaces a stale one, both ways |
 | Push and pull, `ls`, `mkdir`, `rm` | 100 KB round trip byte-identical |
 | SIS pushed over the bridge and installed | install confirmed on the phone UI (the install itself is not silent) |
@@ -53,7 +53,7 @@ N79, firmware 10.045 (RM-348), server 0.3.5, on 2026-11-29.
 Bugs found on the phone and fixed in this release:
 
 - unicode payload crash in `proto.pack` (0.1.7 hello hang);
-- pure-Python CRC32 was the throughput limit; native `symbridge.crc32` is 8x faster;
+- pure-Python CRC32 was the throughput limit; native `_symbiolink.crc32` is 8x faster;
 - recv was only re-armed on the 0.4 s tick;
 - End key closed the bridge;
 - stream died with "Image object busy"; the capture now retries and the viewer restarts the stream;
@@ -105,6 +105,6 @@ Phases 2 and 3 are done for the N79 (keys and stream); touch is blocked.
 - Keypad autolock blocks injected keys until the phone is unlocked (LSK then `*`).
 - No process or app list yet.
 - `sydb caps` states are per device and per build: a phone without
-  `symbridge.pyd` reports `degraded` for screen capture.
+  `_symbiolink.pyd` reports `degraded` for screen capture.
 - `input` reports `ok` only when the running process holds `SwEvent`; a
   self-signed install on a stock phone reports `blocked`.

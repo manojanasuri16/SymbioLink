@@ -3,7 +3,7 @@
 # result can be sent as bytes without an encoding step.
 #
 # Supported: dict, list, tuple, str/unicode, int, long, float (decoded as
-# float), True, False, None. Enough for the SB/1 control frames.
+# float), True, False, None. Enough for the SL/1 control frames.
 
 import types
 

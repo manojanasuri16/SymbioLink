@@ -4,8 +4,8 @@ A transport is anything that gives us a byte stream to a phone:
 
 - TcpTransport: Wi-Fi, straight to the PyS60 server on port 47020.
 - SerialTransport: the USB cable. The N79 in "PC Suite" mode exposes USB
-  CDC-ACM interfaces (/dev/ttyACM*); sbusb.exe on the phone relays one of them
-  to the same server on 127.0.0.1:47020, so SB/1 frames are identical.
+  CDC-ACM interfaces (/dev/ttyACM*); symbiolink_usb.exe on the phone relays one of them
+  to the same server on 127.0.0.1:47020, so SL/1 frames are identical.
 """
 
 import errno
@@ -20,8 +20,7 @@ import time
 ANNOUNCE_PORT = 47021
 DEFAULT_PORT = 47020
 ANNOUNCE_MAGIC = "symbiolink"
-# pre-0.4.0 phones (SymbianBridge) announce the old magic; accept both.
-ANNOUNCE_MAGICS = ("symbiolink", "symbianbridge")
+ANNOUNCE_MAGICS = ("symbiolink",)
 
 
 class TcpTransport:

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """A fake SymbioLink phone.
 
-Implements the SB/1 server side over TCP against a local directory, so the PC
+Implements the SL/1 server side over TCP against a local directory, so the PC
 client and the protocol can be tested (and developed) without the phone. It is
 also useful for trying sydb before building the SIS.
 
     python3 tests/fake_phone.py --root /tmp/phone --announce
-    python3 pc/sydb -s 127.0.0.1:47020 shell info
+    sydb -s 127.0.0.1:47020 shell info
 """
 
 import argparse
@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pc"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "phone", "devices"))
 
 from symbiolink import proto  # noqa: E402
@@ -29,18 +29,25 @@ try:
 except ImportError:  # frames fall back to TINY_JPEG
     Image = None
 
-# A 1x1 white JPEG, so anything that writes the bytes out still opens.
+# An 8x8 white JPEG (valid baseline), so anything that writes the bytes out
+# still opens and Qt decodes it when Pillow is not installed.
 TINY_JPEG = bytes.fromhex(
-    "ffd8ffe000104a46494600010100000100010000ffdb004300ffffffffffffffffffffffffffffffff"
-    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffc0"
-    "0011080001000101000111010000ffc4001f00000105010101010101000000000000000001020304"
-    "05060708090a0bffc400b5100002010303020403050504040000017d01020300041105122131410613"
-    "516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a34353637"
-    "38393a434445464748494a535455565758595a636465666768696a737475767778797a838485868788"
-    "898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3"
-    "d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffda0008010100003f00d2cf"
-    "20ffd9"
+    "ffd8ffe000104a46494600010100000100010000ffdb004300100b0c0e0c0a100e0d0e1211101318"
+    "281a181616183123251d283a333d3c3933383740485c4e404457453738506d51575f626768673e4d"
+    "71797064785c656763ffdb0043011112121815182f1a1a2f63423842636363636363636363636363"
+    "6363636363636363636363636363636363636363636363636363636363636363636363636363ffc0"
+    "0011080008000803012200021101031101ffc4001f00000105010101010101000000000000000001"
+    "02030405060708090a0bffc400b5100002010303020403050504040000017d010203000411051221"
+    "31410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a2526272829"
+    "2a3435363738393a434445464748494a535455565758595a636465666768696a737475767778797a"
+    "838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6"
+    "c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffc4001f010003"
+    "0101010101010101010000000000000102030405060708090a0bffc400b511000201020404030407"
+    "05040400010277000102031104052131061241510761711322328108144291a1b1c109233352f015"
+    "6272d10a162434e125f11718191a262728292a35363738393a434445464748494a53545556575859"
+    "5a636465666768696a737475767778797a82838485868788898a92939495969798999aa2a3a4a5a6"
+    "a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9ea"
+    "f2f3f4f5f6f7f8f9faffda000c03010002110311003f00f40a28a2803fffd9"
 )
 
 CAPS = {

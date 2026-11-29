@@ -14,6 +14,33 @@ import time
 import sys
 
 
+
+# Nokia product codes (RM-xxx in the firmware string) of common S60 3rd Edition
+# phones. RM-348 (N79) and RM-313 (N82) are confirmed on hardware; unknown codes
+# are reported as "Nokia RM-xxx" rather than guessed.
+MODEL_BY_RM = {
+    'RM-348': 'Nokia N79', 'RM-313': 'Nokia N82', 'RM-159': 'Nokia N95',
+    'RM-320': 'Nokia N95 8GB', 'RM-346': 'Nokia E71', 'RM-235': 'Nokia N78',
+    'RM-333': 'Nokia N85', 'RM-247': 'Nokia N96', 'RM-133': 'Nokia N73',
+    'RM-244': 'Nokia E51', 'RM-243': 'Nokia 6120 classic',
+}
+
+
+def model_from_firmware(sw):
+    """'V 35.0.002 17-11-09 RM-313 ...' -> 'Nokia N82' (or 'Nokia RM-313')."""
+    text = str(sw or '')
+    at = text.find('RM-')
+    if at < 0:
+        return None
+    code = 'RM-'
+    for ch in text[at + 3:]:
+        if ch not in '0123456789':
+            break
+        code = code + ch
+    if len(code) <= 3:
+        return None
+    return MODEL_BY_RM.get(code, 'Nokia ' + code)
+
 class Unsupported(Exception):
     pass
 
@@ -29,8 +56,8 @@ class S60v3Platform(object):
         self._screen_reason = None
         self._image = None           # reused capture bitmap (no per-frame alloc)
         try:
-            import symbridge          # the native module, phone/native/symbridge
-            self.native = symbridge
+            import _symbiolink          # the native module, phone/native/_symbiolink
+            self.native = _symbiolink
         except Exception, e:
             self.native_error = str(e)
 
@@ -42,7 +69,7 @@ class S60v3Platform(object):
         except Exception:
             facts = {}
         out = {
-            'model': facts.get('model') or self.device and self.device.model or 'Symbian',
+            'model': facts.get('model') or model_from_firmware(self._sysinfo('sw_version')) or 'Symbian',
             'platform': 'S60 3rd Edition',
             'os_version': self._sysinfo('sw_version'),
             # sysinfo.imei() waits on CTelephony; inside a socket callback it
@@ -93,12 +120,12 @@ class S60v3Platform(object):
 
     def screen_capability(self):
         if self.native is not None:
-            return {'state': 'ok', 'detail': 'CWsScreenDevice via symbridge.pyd'}
+            return {'state': 'ok', 'detail': 'CWsScreenDevice via _symbiolink.pyd'}
         try:
             import graphics
             image = graphics.screenshot()
             return {'state': 'degraded',
-                    'detail': 'PyS60 graphics.screenshot() (%s); build symbridge.pyd '
+                    'detail': 'PyS60 graphics.screenshot() (%s); build _symbiolink.pyd '
                               'for the native path' % (self.native_error or 'no module')}
         except Exception, e:
             return {'state': 'unsupported', 'detail': str(e)}
@@ -149,9 +176,9 @@ class S60v3Platform(object):
     def input_capability(self):
         if self.native is None:
             return {'state': 'unsupported',
-                    'detail': 'symbridge.pyd not loaded (%s)' % self.native_error}
+                    'detail': '_symbiolink.pyd not loaded (%s)' % self.native_error}
         if not hasattr(self.native, 'inject_key'):
-            return {'state': 'unsupported', 'detail': 'symbridge.pyd too old'}
+            return {'state': 'unsupported', 'detail': '_symbiolink.pyd too old'}
         try:
             caps = self.native.capabilities()
         except Exception:
@@ -160,7 +187,7 @@ class S60v3Platform(object):
             return {'state': 'blocked',
                     'detail': 'process lacks SwEvent (reinstall the SIS on an '
                               'Open4All phone)'}
-        return {'state': 'ok', 'detail': 'SimulateRawEvent via symbridge.pyd'}
+        return {'state': 'ok', 'detail': 'SimulateRawEvent via _symbiolink.pyd'}
 
     def is_foreground(self):
         """1/0 from the native module, None when it cannot tell."""
@@ -181,7 +208,7 @@ class S60v3Platform(object):
 
     def inject_key(self, scan, action):
         if self.native is None:
-            raise Unsupported('key injection needs symbridge.pyd')
+            raise Unsupported('key injection needs _symbiolink.pyd')
         self.keep_awake()
         rc = self.native.inject_key(scan, action)
         if rc != 0:
@@ -189,7 +216,7 @@ class S60v3Platform(object):
 
     def send_char(self, code):
         if self.native is None:
-            raise Unsupported('text input needs symbridge.pyd')
+            raise Unsupported('text input needs _symbiolink.pyd')
         rc = self.native.send_char(code)
         if rc != 0:
             raise Unsupported('send_char failed rc=%d' % rc)
@@ -207,7 +234,7 @@ class S60v3Platform(object):
     def extra_capabilities(self):
         usb = getattr(self, 'usb_state', None)
         if usb is None:
-            usb = ('unverified', 'sbusb.exe relay not started')
+            usb = ('unverified', 'symbiolink_usb.exe relay not started')
         return {'transport': {'state': 'ok', 'detail': 'TCP over Wi-Fi'},
                 'usb': {'state': usb[0], 'detail': usb[1]}}
 

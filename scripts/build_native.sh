@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds phone/native/symbridge into phone/native/out/symbridge.pyd and
-# phone/native/sbusb into phone/native/out/sbusb.exe with the
+# Builds phone/native/_symbiolink into phone/native/out/_symbiolink.pyd and
+# phone/native/symbiolink_usb into phone/native/out/symbiolink_usb.exe with the
 # GnuPoc S60 3rd Edition FP2 toolchain (CodeSourcery GCCE 3.4.3 + S60 3.2 SDK).
 #
 #   sh scripts/build_native.sh
@@ -24,28 +24,28 @@ export EPOCROOT="$S/s60_32/"          # the trailing slash matters
 export PATH="$S/gnupoc-bin:$S/csl-gcc/bin:$PATH"
 
 mkdir -p "$ROOT/phone/native/out"
-cd "$ROOT/phone/native/symbridge/group"
+cd "$ROOT/phone/native/_symbiolink/group"
 
 bldmake bldfiles >/dev/null
 abld build gcce urel
 
-OUT="$EPOCROOT/epoc32/release/gcce/urel/symbridge.pyd"
+OUT="$EPOCROOT/epoc32/release/gcce/urel/_symbiolink.pyd"
 if [ ! -f "$OUT" ]; then
     echo "build failed: $OUT missing" >&2
     exit 1
 fi
-cp "$OUT" "$ROOT/phone/native/out/symbridge.pyd"
-echo "built phone/native/out/symbridge.pyd"
+cp "$OUT" "$ROOT/phone/native/out/_symbiolink.pyd"
+echo "built phone/native/out/_symbiolink.pyd"
 
-# sbusb.exe: the USB CDC-ACM <-> TCP relay (phone/native/sbusb).
-cd "$ROOT/phone/native/sbusb/group"
+# symbiolink_usb.exe: the USB CDC-ACM <-> TCP relay (phone/native/symbiolink_usb).
+cd "$ROOT/phone/native/symbiolink_usb/group"
 bldmake bldfiles >/dev/null
 abld build gcce urel
-OUT="$EPOCROOT/epoc32/release/gcce/urel/sbusb.exe"
+OUT="$EPOCROOT/epoc32/release/gcce/urel/symbiolink_usb.exe"
 if [ ! -f "$OUT" ]; then
     echo "build failed: $OUT missing" >&2
     exit 1
 fi
-cp "$OUT" "$ROOT/phone/native/out/sbusb.exe"
-echo "built phone/native/out/sbusb.exe"
-ls -l "$ROOT/phone/native/out/symbridge.pyd" "$ROOT/phone/native/out/sbusb.exe"
+cp "$OUT" "$ROOT/phone/native/out/symbiolink_usb.exe"
+echo "built phone/native/out/symbiolink_usb.exe"
+ls -l "$ROOT/phone/native/out/_symbiolink.pyd" "$ROOT/phone/native/out/symbiolink_usb.exe"

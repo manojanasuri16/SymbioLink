@@ -1,4 +1,4 @@
-"""The client side of the SB/1 conversation: requests, data frames, capabilities."""
+"""The client side of the SL/1 conversation: requests, data frames, capabilities."""
 
 import json
 import os
@@ -133,7 +133,7 @@ def connect_usb(path=None, timeout=8.0, hello=True, probe_timeout=3.0):
 
     With no path, every Nokia /dev/ttyACM* is tried with a short ``hello``
     and the first that answers is kept (the phone exposes several ACM
-    interfaces in PC Suite mode; only the one sbusb.exe holds answers).
+    interfaces in PC Suite mode; only the one symbiolink_usb.exe holds answers).
     """
     if path:
         candidates = [path]

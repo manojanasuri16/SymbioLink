@@ -1,8 +1,8 @@
-"""SB/1 frame codec (PC side).
+"""SL/1 frame codec (PC side).
 
 Wire format, 16-byte header, all integers big-endian:
 
-    offset 0   'S' 'B'
+    offset 0   'S' 'L'
     offset 2   version      (1 byte, currently 1)
     offset 3   frame type   (1 byte, see TYPE_*)
     offset 4   sequence     (4 bytes, sender's counter, echoed in responses)
@@ -19,7 +19,7 @@ import binascii
 import json
 import struct
 
-MAGIC = b"SB"
+MAGIC = b"SL"
 VERSION = 1
 HEADER = struct.Struct(">2sBBIII")
 HEADER_LEN = HEADER.size
@@ -39,7 +39,7 @@ TYPE_NAMES = {
 
 
 class ProtocolError(Exception):
-    """The peer sent something that is not a valid SB/1 frame."""
+    """The peer sent something that is not a valid SL/1 frame."""
 
 
 class Frame:
@@ -96,7 +96,7 @@ def read_frame(sock):
     head = read_exact(sock, HEADER_LEN)
     magic, version, ftype, seq, length, crc = HEADER.unpack(head)
     if magic != MAGIC:
-        raise ProtocolError("not an SB/1 stream (magic %r)" % magic)
+        raise ProtocolError("not an SL/1 stream (magic %r)" % magic)
     if version != VERSION:
         raise ProtocolError("unsupported protocol version %d" % version)
     if length > MAX_PAYLOAD:

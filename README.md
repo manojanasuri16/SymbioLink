@@ -2,11 +2,6 @@
 
 *Symbian, from "symbiosis": the PC and the phone working together.*
 
-> Renamed from SymbianBridge (2026-11-29). Internal names kept for wire and
-> ABI compatibility: the native module `symbridge` (`symbridge.pyd`),
-> `sbusb.exe`, the phone modules `sbserver.py` / `handlers.py` / `proto.py`,
-> the SB/1 frame magic `SB`, and all UIDs (the SIS upgrades 0.3.5 in place).
-
 **ADB and scrcpy for Symbian phones.** A Linux-first device bridge for Nokia
 S60 / Symbian handsets: a device-side server, an `adb`-style command line tool
 (`sydb`) and a screen mirroring and keypad client (`symcast`, PyQt5).
@@ -27,7 +22,7 @@ but nothing in the design is N79-specific: capabilities are reported by the
 device, hardware details live in device profiles, and API differences live in
 platform adapters.
 
-> **Status: 0.4.0, a rename of 0.3.5 (Wi-Fi and USB cable verified on a real Nokia N79).** On
+> **Status: 0.4.2 (Wi-Fi and USB cable verified on a real Nokia N79).** On
 > firmware 10.045 (RM-348), 2026-11-29, the server, the PC client and the
 > `symcast` viewer were run against the phone over both transports: connect,
 > device info, file transfer, live mirror and keypad input. The limits that
@@ -59,10 +54,10 @@ and `symcast` for live mirroring and keypad control.
 
 | Area | State | Notes |
 |---|---|---|
-| SB/1 protocol (PC + phone + tests) | **working** | 37 offline tests pass (14 PC-side, 23 phone-side) |
-| Device server (PyS60 1.4.5), 0.4.0 (verified as 0.3.5) | **working on N79** | Wi-Fi and USB; one client at a time |
-| `symbridge.pyd` (native screen capture, HAL facts, capability list, key injection), UID `0xE7A3D5F7` | **working on N79** | keys and stream verified on the phone |
-| `sbusb.exe` USB relay (phone side), UID `0xE7A3D5F8` | **working on N79** | CDC-ACM port to the server, PC Suite mode |
+| SL/1 protocol (PC + phone + tests) | **working** | 37 offline tests pass (14 PC-side, 23 phone-side) |
+| Device server (PyS60 1.4.5), 0.4.2 | **working on N79** | Wi-Fi and USB; one client at a time |
+| `_symbiolink.pyd` (native screen capture, HAL facts, capability list, key injection), UID `0xE7A3D5F7` | **working on N79** | keys and stream verified on the phone |
+| `symbiolink_usb.exe` USB relay (phone side), UID `0xE7A3D5F8` | **working on N79** | CDC-ACM port to the server, PC Suite mode |
 | USB transport (PC side, `--usb`) | **working on N79** | needs the udev rule; ~0.65 s to auto-detect |
 | Wi-Fi TCP transport | **working on N79** | 47020/TCP; the pattern RetroSend uses on this phone |
 | Connect, hello, caps, info, battery | **working on N79** | over Wi-Fi and USB |
@@ -105,80 +100,128 @@ and `symcast` for live mirroring and keypad control.
 
 **PC**
 
-- Linux with Python 3.8+ (no third-party packages for `sydb`).
-- PyQt5 for `symcast`.
-- For USB: the udev rule `pc/udev/70-symbiolink.rules` installed (see
-  Quick start, step 4). Without it the phone's second serial port does not
-  appear and `--usb` finds nothing.
-- The Symbian toolchain for building the device side:
+- Linux with Python 3.9+. `pipx install symbiolink` brings PyQt5 (for
+  `symcast`) along; `sydb` itself uses only the standard library.
+- For USB: the udev rule installed (`sydb setup-udev --install`, see First run).
+  Without it the phone's second serial port does not appear and `--usb` finds
+  nothing.
+- Only to rebuild the phone package yourself: the Symbian toolchain
   [symbian-s60v3-toolchain](https://github.com/manojanasuri16/symbian-s60v3-toolchain)
-  (GnuPoc + CodeSourcery GCCE 3.4.3 + S60 3.2 SDK).
-- Python 2.7 for ensymble (packaging), e.g. the copy in the RetroSend checkout.
+  (GnuPoc + CodeSourcery GCCE 3.4.3 + S60 3.2 SDK) and Python 2.7 for ensymble.
+  The PC package already ships a built `SymbioLink.sis`.
 
-## Quick start
+## Installation
 
-### 1. Build the phone package
+### As a global CLI (recommended)
+
+```sh
+pipx install symbiolink
+```
+
+This puts `sydb` and `symcast` on your PATH, in their own environment. With uv
+instead:
+
+```sh
+uv tool install symbiolink
+```
+
+The package also carries the phone installer (`SymbioLink.sis`) and the Linux
+udev rule, so nothing else has to be downloaded.
+
+<details>
+<summary>Install straight from GitHub with pipx</summary>
+
+```sh
+pipx install git+https://github.com/manojanasuri16/SymbioLink.git
+```
+
+Useful for the latest `master` without waiting for a PyPI release.
+</details>
+
+<details>
+<summary>Run from a clone (for development)</summary>
 
 ```sh
 git clone https://github.com/manojanasuri16/SymbioLink.git
 cd SymbioLink
-sh scripts/build_native.sh    # -> phone/native/out/symbridge.pyd, sbusb.exe
-sh scripts/build_sis.sh       # -> dist/SymbioLink.sis
+uv sync
+uv run sydb --version
+uv run symcast --fake
 ```
 
-`build_native.sh` expects the toolchain next to this repository; point it
-elsewhere with `SYMBIAN_SDK=/path/to/symbian-s60v3-toolchain`.
-`build_sis.sh` looks for Python 2 and ensymble in the neighbouring RetroSend
-checkout; override with `PY2=... ENSYMBLE=...`. The package carries
-`symbridge.pyd` and `sbusb.exe`.
+Pip alternative: `pip install -e .` inside a virtual environment.
+</details>
 
-### 2. Install on the phone
+## First run
 
-1. If an older SymbioLink is installed and the new one is refused or does not
-   start cleanly, **uninstall the old one first**. Version 0.2.0 moved the
-   `symbridge.pyd` UID to `0xE7A3D5F7`; the app UID is unchanged
-   (`0xE7A3D601`), and `sbusb.exe` is `0xE7A3D5F8`.
-2. Copy `dist/SymbioLink.sis` to the memory card (USB mass storage mode or a
-   card reader) and install it from **Files**. The package is self-signed with a
-   certificate valid from 2008 to 2037, so it also installs when the phone clock
-   is wrong. Key input needs an Open4All phone (see Requirements).
-3. Open **SymbioLink** and leave it running: it shows the port, the client
-   state and the last command. `Select` toggles the UDP announcement,
-   `Back` exits. The USB relay (`sbusb.exe`) starts with
-   the app; **Start USB relay** in the menu restarts it if needed.
+1. **Hack the phone** (Open4All on), see the box at the top. Without it the
+   installer refuses SymbioLink.
+2. **Install Python for S60 1.4.5** on the phone (the interpreter and the
+   script shell SIS for S60 3rd Edition), as every PyS60 app needs.
+3. **Get SymbioLink onto the phone.** The first install has to go by memory
+   card or Bluetooth, because `sydb` can only talk to the phone once the app
+   runs:
+   ```sh
+   sydb sis-path        # prints where the bundled SymbioLink.sis is
+   ```
+   Copy that file to the memory card (USB mass storage mode or a card reader)
+   or send it over Bluetooth, then open it in **Files** on the phone. Later
+   updates can go over the bridge itself:
+   ```sh
+   sydb install-app     # pushes it to C:\Data\SymbioLink.sis
+   ```
+   then open **Files > Phone memory > SymbioLink.sis** on the phone. If an
+   older SymbioLink is refused or does not start cleanly, uninstall it first
+   (0.2.0 moved the `_symbiolink.pyd` UID to `0xE7A3D5F7`; the app UID is still
+   `0xE7A3D601`, `symbiolink_usb.exe` is `0xE7A3D5F8`). The package is self-signed,
+   valid 2008-2037, so it also installs when the phone clock is wrong.
+4. **For the USB cable (Linux, once):**
+   ```sh
+   sydb setup-udev            # shows the rule and the sudo commands
+   sydb setup-udev --install  # runs them (asks first; -y to skip)
+   ```
+5. **Open SymbioLink on the phone** and leave it running (it shows the port,
+   the client state and the last command; `Select` toggles the UDP
+   announcement, `Back` exits; the USB relay `symbiolink_usb.exe` starts with the app,
+   **Start USB relay** in the menu restarts it). Then mirror it:
+   ```sh
+   symcast --usb              # phone in PC Suite mode, over the cable
+   symcast 192.168.1.20       # or over Wi-Fi
+   ```
 
-### 3. Talk to it from the PC
+## Usage
 
 Over Wi-Fi:
 
 ```sh
-cd SymbioLink
-pc/sydb devices --discover          # phones broadcasting on the LAN
-pc/sydb connect 192.168.1.20        # remembered in ~/.config/symbiolink
-pc/sydb caps                        # what this phone can and cannot do
-pc/sydb shell info
-pc/sydb shell battery
-pc/sydb shell ls 'C:\Data'
-pc/sydb push photo.jpg 'C:\Data\'
-pc/sydb pull 'C:\Data\file.txt' .
-pc/sydb screencap screen.jpg
+sydb devices --discover          # phones broadcasting on the LAN
+sydb connect 192.168.1.20        # remembered in ~/.config/symbiolink
+sydb caps                        # what this phone can and cannot do
+sydb shell info
+sydb shell battery
+sydb shell ls 'C:\Data'
+sydb push photo.jpg 'C:\Data\'
+sydb pull 'C:\Data\file.txt' .
+sydb screencap screen.jpg
 ```
 
 Over the USB cable (phone in PC Suite mode, relay started):
 
 ```sh
-pc/sydb connect --usb               # auto-detects /dev/ttyACM1 (remembered)
-pc/sydb shell info                  # same commands once connected
-pc/sydb -s usb:/dev/ttyACM1 caps    # or name the port explicitly
+sydb connect --usb               # auto-detects /dev/ttyACM1 (remembered)
+sydb shell info                  # same commands once connected
+sydb -s usb:/dev/ttyACM1 caps    # or name the port explicitly
 ```
+
+Setup helpers: `sydb sis-path`, `sydb install-app [--to PATH]`,
+`sydb setup-udev [--install] [-y]`, `sydb --version`.
 
 Live mirror and keypad (PyQt5):
 
 ```sh
-pc/symcast 192.168.1.20             # or --discover; --scale 2 --quality 50
-pc/symcast --usb                    # the cable instead of Wi-Fi
-pc/symcast 192.168.1.20 --record session.avi   # MJPEG AVI via ffmpeg
-pc/symcast --fake                   # demo against the bundled fake phone
+symcast 192.168.1.20             # or --discover; --scale 2 --quality 50
+symcast --usb                    # the cable instead of Wi-Fi
+symcast 192.168.1.20 --record session.avi   # MJPEG AVI via ffmpeg
 ```
 
 Keys: arrows = d-pad (held), Enter/Space = select, F1 = left softkey, F2 or Esc =
@@ -192,42 +235,60 @@ H or ? = help overlay. The keypad on screen is clickable.
 `SYDB_DEVICE` does the same from the environment. Ports: **47020/TCP** (server,
 also the local end of the USB relay), **47021/UDP** (announcements).
 
-### 4. Install the USB rule (Linux, once)
+### The USB rule
 
-```sh
-sudo cp pc/udev/70-symbiolink.rules /etc/udev/rules.d/
-sudo udevadm control --reload
-```
+`sydb setup-udev --install` copies the bundled `70-symbiolink.rules` to
+`/etc/udev/rules.d/` and reloads udev. The rule does two things. The phone's
+second CDC-ACM port (the one `symbiolink_usb.exe` uses) declares a vendor protocol, so
+Linux `cdc_acm` skips it; the rule adds the Nokia id so it appears as an extra
+`/dev/ttyACMn`, normally `ttyACM1`. The logged-in user also gets access
+(`uaccess`), so no `sudo` or `uucp` group is needed. The phone's own modem port
+(`ttyACM0`) is held by the phone and reports `KErrAccessDenied`; it is not used.
 
-The rule does two things. The phone's second CDC-ACM port (the one `sbusb.exe`
-uses) declares a vendor protocol, so Linux `cdc_acm` skips it; the rule adds the
-Nokia id so it appears as an extra `/dev/ttyACMn`, normally `ttyACM1`. The
-logged-in user also gets access (`uaccess`), so no `sudo` or `uucp` group is
-needed. The phone's own modem port (`ttyACM0`) is held by the phone and reports
-`KErrAccessDenied`; it is not used.
-
-### 5. Try it without a phone
+### Try it without a phone (from a clone)
 
 The fake phone implements the server side over a local directory, so the CLI and
 the protocol can be exercised anywhere:
 
 ```sh
-python3 tests/fake_phone.py --root /tmp/phone --announce &
-pc/sydb -s 127.0.0.1:47020 shell info
-pc/sydb -s 127.0.0.1:47020 screencap /tmp/fake.jpg
-pc/symcast --fake
+uv run python tests/fake_phone.py --root /tmp/phone --announce &
+uv run sydb -s 127.0.0.1:47020 shell info
+uv run sydb -s 127.0.0.1:47020 screencap /tmp/fake.jpg
+uv run symcast --fake
 ```
+
+## Building the phone package
+
+The `SymbioLink.sis` bundled in the Python package is a build artifact of the
+phone side. Rebuild it from a clone with:
+
+```sh
+sh scripts/build_native.sh    # -> phone/native/out/_symbiolink.pyd, symbiolink_usb.exe
+sh scripts/build_sis.sh       # -> src/symbiolink/data/SymbioLink.sis
+```
+
+`build_native.sh` expects the toolchain next to this repository; point it
+elsewhere with `SYMBIAN_SDK=/path/to/symbian-s60v3-toolchain`.
+`build_sis.sh` looks for Python 2 and ensymble in the neighbouring RetroSend
+checkout; override with `PY2=... ENSYMBLE=...`. The package carries
+`_symbiolink.pyd` and `symbiolink_usb.exe`. Commit the rebuilt
+`src/symbiolink/data/SymbioLink.sis` (it is excepted from the `*.sis` ignore
+rule); `dist/` is only for `uv build` output.
 
 ## Tests
 
 ```sh
-python3 tests/test_proto.py          # framing, client, CLI (14 tests)
-python2 tests/test_phone_server.py   # device modules on Python 2.7 (23 tests)
-python3 tests/test_symcast.py      # viewer against the fake phone
+uv run pytest                        # framing, client, CLI, viewer (PC side)
+python2 tests/test_phone_server.py   # device modules on Python 2.7
 sh scripts/check_py22.sh             # rejects syntax newer than Python 2.2
 sh scripts/build_native.sh           # native module compiles (arm-none-symbianelf-gcc)
 sh scripts/build_sis.sh              # package builds
 ```
+
+`tests/test_proto.py` and `tests/test_symcast.py` also run on their own with
+`python3` (the viewer test needs PyQt5 and uses `QT_QPA_PLATFORM=offscreen`).
+CI runs the pytest suite; the Python 2.7 phone test runs locally only, as
+GitHub's setup-python no longer provides 2.7.
 
 The phone-side checks above run offline. The N79 results in this README were
 observed by hand on the phone, not by these tests.
@@ -236,21 +297,21 @@ observed by hand on the phone, not by these tests.
 
 ```
  PC (Python 3)                          Phone (PyS60 1.4.5 + native helpers)
- ┌──────────────┐   TCP 47020 / SB/1   ┌────────────────────────────────┐
- │ sydb       │ ───────────────────► │ sbserver.py  (app + sockets)   │
+ ┌──────────────┐   TCP 47020 / SL/1   ┌────────────────────────────────┐
+ │ sydb       │ ───────────────────► │ linkserver.py  (app + sockets)   │
  │ symcast    │ ◄─────────────────── │ handlers.py  (commands)        │
  │ (PyQt5)      │   UDP 47021 announce │ s60v3.py     (platform)        │
  └──────────────┘                      │ n79.py       (hardware profile)│
-        ▲                              │ symbridge.pyd (WS/HAL, native) │
-        │ USB CDC-ACM (SB/1 bytes)     └──────────────▲─────────────────┘
-        └────────────── cable ─────────── sbusb.exe ───┘ relays ACM::1 <-> 127.0.0.1:47020
+        ▲                              │ _symbiolink.pyd (WS/HAL, native) │
+        │ USB CDC-ACM (SL/1 bytes)     └──────────────▲─────────────────┘
+        └────────────── cable ─────────── symbiolink_usb.exe ───┘ relays ACM::1 <-> 127.0.0.1:47020
 ```
 
 - **Capability-driven.** Every command the phone cannot do comes back as a
   refusal with a reason, never as a silent failure. `sydb caps` prints the
   whole table.
-- **Transport-independent protocol.** The same SB/1 byte stream runs over Wi-Fi
-  TCP and over the USB cable (through the phone-side `sbusb.exe` relay). Nothing
+- **Transport-independent protocol.** The same SL/1 byte stream runs over Wi-Fi
+  TCP and over the USB cable (through the phone-side `symbiolink_usb.exe` relay). Nothing
   above the transport layer knows which one is in use.
 - **Native where Python cannot reach.** PyS60 can screenshot and move files but
   cannot inject keys, list apps or report capabilities. Those go into native
@@ -258,7 +319,7 @@ observed by hand on the phone, not by these tests.
 
 Detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/FEASIBILITY.md](docs/FEASIBILITY.md),
-[protocol/symproto.md](protocol/symproto.md),
+[protocol/slproto.md](protocol/slproto.md),
 [docs/PROTOCOL.md](docs/PROTOCOL.md) (command meanings).
 
 ## Verified on hardware (0.3.5)
@@ -297,7 +358,7 @@ item is in [docs/CHECKLIST.md](docs/CHECKLIST.md).
 - **One client at a time**, and the phone cannot tell who connected (PyS60 has
   no `getpeername`), hence the UDP announcement direction.
 - **Keypad autolock** blocks injected keys until the phone is unlocked.
-- **No process or app list** yet; `sydb install` does not exist. A SIS pushed
+- **No process or app list** yet; silent `sydb install` does not exist (`sydb install-app` only pushes the SIS). A SIS pushed
   over the bridge still has to be installed from the phone's own UI, which is
   not silent.
 - **Key injection needs `SwEvent`**, a system capability: a stock phone refuses
@@ -316,6 +377,28 @@ item is in [docs/CHECKLIST.md](docs/CHECKLIST.md).
 - RetroCamKey - the N79 key-injection pattern (`SimulateRawEvent`) this project follows.
 - [localsend-py22](https://github.com/manojanasuri16/localsend-py22) - the
   PyS60 network notes that shaped the server.
+
+## Publishing
+
+Releases go to PyPI and GitHub Releases from `.github/workflows/release.yml`
+when a `v*` tag is pushed.
+
+One-time setup on PyPI (trusted publisher, no API token): at
+<https://pypi.org/manage/account/publishing/> add a pending publisher with
+PyPI project `symbiolink`, owner `manojanasuri16`, repository `SymbioLink`,
+workflow `release.yml`, environment `pypi`. Create the `pypi` environment in the
+GitHub repository settings (Environments) as well.
+
+Then, for each release:
+
+1. Bump `__version__` in `src/symbiolink/__init__.py` (the package version is
+   read from it).
+2. Rebuild the phone package if the phone side changed
+   (`sh scripts/build_sis.sh`) and commit it.
+3. `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+The workflow builds the sdist and wheel with `uv build`, creates the GitHub
+Release with them plus `SymbioLink.sis`, and publishes to PyPI.
 
 ## Licence
 

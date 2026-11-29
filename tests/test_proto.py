@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline tests: SB/1 framing plus the full sydb client path against a fake
+"""Offline tests: SL/1 framing plus the full sydb client path against a fake
 phone. Runs with plain python3, no hardware and no third-party packages.
 
     python3 tests/test_proto.py
@@ -13,7 +13,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(ROOT, "pc"))
+sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, HERE)
 
 from symbiolink import proto  # noqa: E402
@@ -115,7 +115,7 @@ class ClientAgainstFakePhone(unittest.TestCase):
 
 class PtyPhone:
     """FakePhone logic on the master side of a pty, standing in for the
-    phone's USB CDC-ACM port + sbusb.exe relay. The client opens the slave
+    phone's USB CDC-ACM port + symbiolink_usb.exe relay. The client opens the slave
     side with SerialTransport, exactly like /dev/ttyACM0."""
 
     def __init__(self, root):
@@ -241,6 +241,8 @@ class SydbCli(unittest.TestCase):
         self.phone.start()
         self.out = tempfile.TemporaryDirectory()
         self.env = dict(os.environ, XDG_CONFIG_HOME=os.path.join(self.out.name, "cfg"))
+        src = os.path.join(ROOT, "src")
+        self.env["PYTHONPATH"] = src + os.pathsep + self.env.get("PYTHONPATH", "")
         self.address = "127.0.0.1:%d" % self.phone.port
 
     def tearDown(self):
@@ -252,7 +254,7 @@ class SydbCli(unittest.TestCase):
         import subprocess
 
         proc = subprocess.run(
-            [sys.executable, os.path.join(ROOT, "pc", "sydb")] + list(argv),
+            [sys.executable, "-m", "symbiolink.cli"] + list(argv),
             capture_output=True, text=True, env=self.env, timeout=60,
         )
         return proc.returncode, proc.stdout + proc.stderr
@@ -297,6 +299,38 @@ class SydbCli(unittest.TestCase):
             self.assertIn("240", text)
         finally:
             pty.stop()
+
+    def test_version(self):
+        from symbiolink import __version__
+        code, text = self.run_cli("--version")
+        self.assertEqual(code, 0, text)
+        self.assertIn(__version__, text)
+
+    def test_sis_path_points_at_the_bundled_installer(self):
+        code, text = self.run_cli("sis-path")
+        self.assertEqual(code, 0, text)
+        path = text.strip()
+        self.assertTrue(path.endswith("SymbioLink.sis"), path)
+        self.assertTrue(os.path.isfile(path), path)
+
+    def test_setup_udev_prints_rule_and_commands(self):
+        code, text = self.run_cli("setup-udev")
+        self.assertEqual(code, 0, text)
+        self.assertIn("udevadm control --reload", text)
+        self.assertIn("/etc/udev/rules.d/70-symbiolink.rules", text)
+
+    def test_install_app_pushes_the_sis(self):
+        code, text = self.run_cli("-s", self.address, "install-app")
+        self.assertEqual(code, 0, text)
+        self.assertIn("SymbioLink.sis on the phone to install", text)
+        from symbiolink.cli import sis_path
+        dev = connect("127.0.0.1", self.phone.port)
+        try:
+            blob = dev.read_file("C:\\Data\\SymbioLink.sis")
+        finally:
+            dev.close()
+        with open(sis_path(), "rb") as fh:
+            self.assertEqual(blob, fh.read())
 
 
 if __name__ == "__main__":

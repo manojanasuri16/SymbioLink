@@ -10,7 +10,7 @@ import os
 import time
 
 UPLOAD_CHUNK_LIMIT = 65536
-FRAME_LIMIT = 65536          # one SB/1 payload: a stream frame is one DATA frame
+FRAME_LIMIT = 65536          # one SL/1 payload: a stream frame is one DATA frame
 DEFAULT_QUALITY = 50
 MIN_QUALITY = 10
 

@@ -1,11 +1,11 @@
-// symbridge.pyd: screen capture, HAL facts and the real capability list
-// (see ../src/symbridge.cpp).
+// _symbiolink.pyd: screen capture, HAL facts and the real capability list
+// (see ../src/_symbiolink.cpp).
 //
 // The module is loaded into the PyS60 app process, so it must not require more
 // capabilities than the app itself has (a superset of the app's caps).
 // Screen capture needs none; SwEvent is for key injection (SimulateRawEvent /
 // SimulateKeyEvent), self-signable on an Open4All phone.
-TARGET        symbridge.pyd
+TARGET        _symbiolink.pyd
 TARGETTYPE    dll
 UID           0x1000008d 0xE7A3D5F7
 CAPABILITY    LocalServices NetworkServices ReadUserData WriteUserData UserEnvironment SwEvent
@@ -19,11 +19,11 @@ SYSTEMINCLUDE \epoc32\include\libc
 USERINCLUDE   ..\src
 
 SOURCEPATH    ..\src
-SOURCE        symbridge.cpp
+SOURCE        _symbiolink.cpp
 
 // python222.lib is PyS60 1.4.5 (Python 2.2); the rest are the WS session,
 // bitmap server and HAL APIs.
 LIBRARY       python222.lib euser.lib ws32.lib fbscli.lib hal.lib
 
-// the export list (initsymbridge at ordinal 1) is ..\eabi\symbridge.def
+// the export list (init_symbiolink at ordinal 1) is ..\eabi\_symbiolink.def
 NOSTRICTDEF

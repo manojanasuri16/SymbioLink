@@ -1,6 +1,6 @@
-# Commands (SB/1 control plane)
+# Commands (SL/1 control plane)
 
-The byte layout lives in [../protocol/symproto.md](../protocol/symproto.md).
+The byte layout lives in [../protocol/slproto.md](../protocol/slproto.md).
 This file describes what the commands mean.
 
 ## Conversation
@@ -35,7 +35,7 @@ returns. Sent by `sydb connect` and by every `Device.connect()`.
 ### `caps`
 
 ```json
-{"caps": {"screen": {"state": "ok", "detail": "CWsScreenDevice via symbridge.pyd"},
+{"caps": {"screen": {"state": "ok", "detail": "CWsScreenDevice via _symbiolink.pyd"},
           "input":  {"state": "blocked", "detail": "process lacks SwEvent (reinstall the SIS on an Open4All phone)"},
           ...}}
 ```
@@ -106,7 +106,7 @@ Response:
 ```
 
 followed by the JPEG bytes as `DATA` frames. `source` is `native` when
-`symbridge.pyd` did the capture, `pys60` when the fallback was used.
+`_symbiolink.pyd` did the capture, `pys60` when the fallback was used.
 
 ### `screen.frame` (0.2.0)
 
@@ -166,7 +166,7 @@ multi-tap.
 | `size mismatch: got N want M` | truncated or over-long upload |
 | `listen failed: …` | the phone could not bind port 47020 |
 | `unknown key '…' (known: …)` | `input.key` name not in the device key table |
-| `key injection needs symbridge.pyd` | the native module did not load |
+| `key injection needs _symbiolink.pyd` | the native module did not load |
 
 ## Versioning
 
@@ -177,8 +177,8 @@ an error message.
 
 ## USB cable transport (0.3.0, verified on N79 in 0.3.5)
 
-SB/1 is unchanged over the cable: the same byte stream as Wi-Fi TCP, with no
-extra framing. On the phone, `sbusb.exe` (UID 0xE7A3D5F8, started automatically
+SL/1 is unchanged over the cable: the same byte stream as Wi-Fi TCP, with no
+extra framing. On the phone, `symbiolink_usb.exe` (UID 0xE7A3D5F8, started automatically
 at app launch; menu "Start USB relay" restarts it) opens the first free USB
 CDC-ACM port (`ACM::0` is held by the modem, so in practice `ACM::1`) and relays it byte for byte to the server on
 `127.0.0.1:47020`. The phone must be in PC Suite mode. The phone's own modem
@@ -192,6 +192,6 @@ idVendor 0421 (raw mode, stdlib only), probing each with `hello` when there
 are several: `sydb connect --usb [DEV]`, `sydb -s usb ...`,
 `sydb -s usb:/dev/ttyACM1 ...`, `symcast --usb [DEV]`.
 
-Linux needs `pc/udev/70-symbiolink.rules`. It makes `cdc_acm` bind the
+Linux needs `src/symbiolink/data/70-symbiolink.rules` (`sydb setup-udev`). It makes `cdc_acm` bind the
 vendor-protocol port (so it appears as `/dev/ttyACM1`) and grants the logged-in
 user access. Without it no serial port is found.

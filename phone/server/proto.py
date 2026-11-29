@@ -1,8 +1,8 @@
-# SB/1 framing on the phone: same 16-byte header as pc/symbiolink/proto.py,
+# SL/1 framing on the phone: same 16-byte header as pc/symbiolink/proto.py,
 # written without struct, binascii or zlib (PyS60 1.4.5 has none of them
 # reliably). Python 2.2 compatible.
 
-MAGIC = 'SB'
+MAGIC = 'SL'
 VERSION = 1
 HEADER_LEN = 16
 MAX_PAYLOAD = 65536
@@ -53,9 +53,9 @@ def _table():
 
 _fast_crc = None
 try:
-    import symbridge as _sbn
-    if hasattr(_sbn, 'crc32'):
-        _fast_crc = _sbn.crc32
+    import _symbiolink as _sln
+    if hasattr(_sln, 'crc32'):
+        _fast_crc = _sln.crc32
 except:
     _fast_crc = None
 
@@ -63,7 +63,7 @@ except:
 def crc32_pair(data):
     """CRC32 of `data` as (high_16_bits, low_16_bits).
 
-    Native symbridge.crc32 when the pyd is loaded (the pure-Python loop below
+    Native _symbiolink.crc32 when the pyd is loaded (the pure-Python loop below
     runs ~25 KB/s on the N79 and was the bridge's throughput limit)."""
     if _fast_crc is not None:
         return _fast_crc(data)
@@ -156,8 +156,8 @@ class Parser(object):
         frames = []
         while len(self.buf) >= HEADER_LEN:
             head = self.buf[:HEADER_LEN]
-            if self.buf[0] != 'S' or self.buf[1] != 'B':
-                raise ValueError('not an SB/1 stream')
+            if self.buf[0] != MAGIC[0] or self.buf[1] != MAGIC[1]:
+                raise ValueError('not an SL/1 stream')
             if ord(self.buf[2]) != VERSION:
                 raise ValueError('unsupported protocol version %d' % ord(self.buf[2]))
             ftype = ord(self.buf[3])
