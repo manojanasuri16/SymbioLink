@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="48" fill="#1f5fae"/>
+  <!-- laptop -->
+  <rect x="112" y="92" width="116" height="78" rx="8" fill="#e8eef7"/>
+  <rect x="122" y="102" width="96" height="58" rx="3" fill="#0f2f5a"/>
+  <path d="M100 176 H240 L230 190 H110 Z" fill="#e8eef7"/>
+  <!-- candybar phone -->
+  <rect x="28" y="56" width="66" height="148" rx="14" fill="#f4f6fa"/>
+  <rect x="38" y="70" width="46" height="54" rx="3" fill="#0f2f5a"/>
+  <circle cx="61" cy="142" r="9" fill="#1f5fae"/>
+  <g fill="#9aa8bc">
+    <rect x="40" y="160" width="12" height="8" rx="2"/><rect x="55" y="160" width="12" height="8" rx="2"/><rect x="70" y="160" width="12" height="8" rx="2"/>
+    <rect x="40" y="174" width="12" height="8" rx="2"/><rect x="55" y="174" width="12" height="8" rx="2"/><rect x="70" y="174" width="12" height="8" rx="2"/>
+  </g>
+  <!-- mirrored screen + link -->
+  <rect x="152" y="110" width="36" height="42" rx="2" fill="#5fd38d"/>
+  <rect x="47" y="80" width="28" height="34" rx="2" fill="#5fd38d"/>
+  <path d="M94 204 C120 232 170 226 170 192" fill="none" stroke="#5fd38d" stroke-width="10" stroke-linecap="round"/>
+</svg>
