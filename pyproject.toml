@@ -1,7 +1,7 @@
 [project]
 name = "symbiolink"
 dynamic = ["version"]
-description = "adb + scrcpy for Symbian S60v3 phones (Nokia N79): symdb CLI and symcast screen mirror over Wi-Fi or USB"
+description = "adb + scrcpy for Symbian S60 3rd Edition phones: symdb CLI and symcast screen mirror over Wi-Fi or USB"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }

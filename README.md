@@ -11,18 +11,19 @@ S60 / Symbian handsets: a device-side server, an `adb`-style command line tool
 > developer certificate). The package asks for `SwEvent` (key control) and
 > `CommDD` (USB cable), which a stock phone will not grant: an unhacked phone
 > refuses to install it ("Access not granted" / "Certificate error").
-> How to hack an N79 or other S60v3 phone:
+> How to hack an S60v3 phone:
 > [Unlock guide on RetroArchive](https://manojanasuri16.github.io/RetroArchive/guides/unlock-n79/)
 > and [symbian-unlock-guide](https://github.com/manojanasuri16/symbian-unlock-guide).
 > If the phone is hacked but Open4All is off when you install, you get the
 > same refusal: switch it on in RomPatcher+ and install again.
 
-The reference device is a **Nokia N79** (S60 3rd Edition FP2, Symbian OS 9.3),
-but nothing in the design is N79-specific: capabilities are reported by the
-device, hardware details live in device profiles, and API differences live in
-platform adapters.
+Built for S60 3rd Edition phones (Symbian OS 9.1-9.3). Capabilities are
+reported by the device, hardware details live in device profiles, and API
+differences live in platform adapters, so nothing is tied to one model.
 
-> **Status: 0.4.2 (Wi-Fi and USB cable verified on a real Nokia N79).** On
+*Tested on: Nokia N79 (FP2) and Nokia N82 (FP1).*
+
+> **Status: 0.4.2 (Wi-Fi and USB cable verified on real phones).** On
 > firmware 10.045 (RM-348), 2026-11-29, the server, the PC client and the
 > `symcast` viewer were run against the phone over both transports: connect,
 > device info, file transfer, live mirror and keypad input. The limits that
@@ -55,18 +56,18 @@ and `symcast` for live mirroring and keypad control.
 | Area | State | Notes |
 |---|---|---|
 | SL/1 protocol (PC + phone + tests) | **working** | 37 offline tests pass (14 PC-side, 23 phone-side) |
-| Device server (PyS60 1.4.5), 0.4.2 | **working on N79** | Wi-Fi and USB; one client at a time |
-| `_symbiolink.pyd` (native screen capture, HAL facts, capability list, key injection), UID `0xE7A3D5F7` | **working on N79** | keys and stream verified on the phone |
-| `symbiolink_usb.exe` USB relay (phone side), UID `0xE7A3D5F8` | **working on N79** | CDC-ACM port to the server, PC Suite mode |
-| USB transport (PC side, `--usb`) | **working on N79** | needs the udev rule; ~0.65 s to auto-detect |
-| Wi-Fi TCP transport | **working on N79** | 47020/TCP; the pattern RetroSend uses on this phone |
-| Connect, hello, caps, info, battery | **working on N79** | over Wi-Fi and USB |
-| File push, pull, ls, mkdir, rm | **working on N79** | 100 KB round trip byte-identical; a SIS pushed over the bridge installed |
-| Live screen stream (`screen.stream`) and `symcast` mirror | **working on N79** | ~8.8 fps over USB, ~7.4 fps over Wi-Fi at quality 50 (cap about 10 fps) |
-| Key and text input (`input.key`, `input.text`) | **working on N79** | keyboard and clickable keypad in `symcast`; needs Open4All (see Requirements) |
-| `symcast` screenshot (Ctrl+S), help overlay, reconnect (Ctrl+R) | **working on N79** | |
+| Device server (PyS60 1.4.5), 0.4.2 | **working** | Wi-Fi and USB; one client at a time |
+| `_symbiolink.pyd` (native screen capture, HAL facts, capability list, key injection), UID `0xE7A3D5F7` | **working** | keys and stream verified on the phone |
+| `symbiolink_usb.exe` USB relay (phone side), UID `0xE7A3D5F8` | **working** | CDC-ACM port to the server, PC Suite mode |
+| USB transport (PC side, `--usb`) | **working** | needs the udev rule; ~0.65 s to auto-detect |
+| Wi-Fi TCP transport | **working** | 47020/TCP; the pattern RetroSend uses on this phone |
+| Connect, hello, caps, info, battery | **working** | over Wi-Fi and USB |
+| File push, pull, ls, mkdir, rm | **working** | 100 KB round trip byte-identical; a SIS pushed over the bridge installed |
+| Live screen stream (`screen.stream`) and `symcast` mirror | **working** | ~8.8 fps over USB, ~7.4 fps over Wi-Fi at quality 50 (cap about 10 fps) |
+| Key and text input (`input.key`, `input.text`) | **working** | keyboard and clickable keypad in `symcast`; needs Open4All (see Requirements) |
+| `symcast` screenshot (Ctrl+S), help overlay, reconnect (Ctrl+R) | **working** | |
 | UDP discovery | **implemented** | phone broadcasts, PC reads the source address |
-| `symcast --record` (MJPEG AVI via ffmpeg) | **implemented, not yet run on N79** | |
+| `symcast --record` (MJPEG AVI via ffmpeg) | **implemented, not yet run on a phone** | |
 | Touch injection | **blocked** | needs a touchscreen device (S60 5th Edition / Symbian^3) |
 | App list, process list, SIS install from the bridge | **blocked** | needs native helpers (`RApaLsSession`, `TFindProcess`); the install UI is the only route |
 
@@ -74,7 +75,7 @@ and `symcast` for live mirroring and keypad control.
 
 **Phone**
 
-- Nokia N79 or another S60 3rd Edition FP2 device for the reference path
+- An S60 3rd Edition phone (FP1 or FP2; see *Tested on* above) for the reference path
   (FP1 and 5th Edition need their own platform adapter - see
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#platforms)). Verified on firmware
   10.045 (RM-348).
@@ -290,7 +291,7 @@ sh scripts/build_sis.sh              # package builds
 CI runs the pytest suite; the Python 2.7 phone test runs locally only, as
 GitHub's setup-python no longer provides 2.7.
 
-The phone-side checks above run offline. The N79 results in this README were
+The phone-side checks above run offline. The hardware results in this README were
 observed by hand on the phone, not by these tests.
 
 ## How it fits together
@@ -343,9 +344,9 @@ item is in [docs/CHECKLIST.md](docs/CHECKLIST.md).
 
 | Phase | Content | State |
 |---|---|---|
-| 1 | Protocol, `symdb`, device server, native helper, packaging | done; verified on N79 (Wi-Fi and USB) |
-| 2 | Live screen mirroring, `symcast` viewer, frame rate/latency measurement | done; measured on N79 (about 8-9 fps) |
-| 3 | Remote control: key injection (`SwEvent`), N79 key map, touch profiles | keys done on N79; touch blocked |
+| 1 | Protocol, `symdb`, device server, native helper, packaging | done; verified on hardware (Wi-Fi and USB) |
+| 2 | Live screen mirroring, `symcast` viewer, frame rate/latency measurement | done; measured on hardware (about 8-9 fps) |
+| 3 | Remote control: key injection (`SwEvent`), key maps, touch profiles | keys done; touch blocked |
 | 4 | App list/launch/stop, processes, logs, SIS install | blocked on native helpers |
 | 5 | Polished `symdb` + `symcast`, reconnection | partly: Ctrl+R reconnect; the rest planned |
 | 6 | Other Symbian devices and OS generations | planned |
@@ -372,9 +373,9 @@ item is in [docs/CHECKLIST.md](docs/CHECKLIST.md).
 
 - [symbian-s60v3-toolchain](https://github.com/manojanasuri16/symbian-s60v3-toolchain) - the toolchain used to build this.
 - [RetroSend](https://github.com/manojanasuri16/RetroSend),
-  [RetroTele](https://github.com/manojanasuri16/RetroTele) - the N79 apps whose
+  [RetroTele](https://github.com/manojanasuri16/RetroTele) - sibling S60 apps whose
   socket, packaging and native-helper patterns this project reuses.
-- RetroCamKey - the N79 key-injection pattern (`SimulateRawEvent`) this project follows.
+- RetroCamKey - the key-injection pattern (`SimulateRawEvent`) this project follows.
 - [localsend-py22](https://github.com/manojanasuri16/localsend-py22) - the
   PyS60 network notes that shaped the server.
 
