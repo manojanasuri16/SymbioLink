@@ -139,7 +139,8 @@ against the fake phone; hardware test pending (docs/CHECKLIST.md).
 
 | scrcpy | symcast | Notes |
 |---|---|---|
-| `scrcpy` | `symcast --usb` / `symcast 192.168.1.20` | about 8-10 fps (the phone's JPEG encoding is the limit) |
+| `scrcpy` | `symcast` | finds the phone itself: USB cable first, then the last Wi-Fi phone, then discovery; about 8-10 fps (the phone's JPEG encoding is the limit) |
+| `scrcpy -s <serial>` | `symcast --usb` / `symcast 192.168.1.20` | pick the link explicitly |
 | `scrcpy --record file.mp4` | `symcast ... --record file.avi` | MJPEG AVI via ffmpeg |
 | mouse and keyboard | keyboard + clickable keypad | the phones have no touchscreen |
 | `scrcpy --max-size` | `symcast --scale 2` | window scale |

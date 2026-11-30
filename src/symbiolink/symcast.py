@@ -23,6 +23,40 @@ def _fake_phone_dir():
     return None
 
 
+def _try(host, port):
+    from symbiolink.device import connect
+    try:
+        connect(host, port, timeout=3.0).close()
+        return True
+    except Exception:
+        return False
+
+
+def _auto_target(discover_only=False):
+    """USB cable first, then the last Wi-Fi phone symdb used, then discovery."""
+    from symbiolink.device import load_state
+    from symbiolink.transport import find_usb_ports
+    if not discover_only:
+        if find_usb_ports() and _try("usb", 0):
+            print("using USB")
+            return "usb", 0
+        state = load_state()
+        cands = [state.get("last")] + list(state.get("wifi") or [])
+        for spec in cands:
+            if not spec or spec.startswith("usb"):
+                continue
+            h, _, p = spec.partition(":")
+            p = int(p or DEFAULT_PORT)
+            if _try(h, p):
+                print("using %s:%d (last used)" % (h, p))
+                return h, p
+    found = discover(3.0)
+    if found:
+        print("using %s:%d %s" % (found[0].host, found[0].port, found[0].label))
+        return found[0].host, found[0].port
+    return None, None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="symcast", description="live screen mirror for SymbioLink phones")
     ap.add_argument("host", nargs="?", help="phone IP (or host:port)")
@@ -55,11 +89,11 @@ def main(argv=None):
     elif args.usb:
         pass
     elif args.discover or not host:
-        found = discover(3.0)
-        if not found:
-            ap.error("no phone announced; pass the phone's IP")
-        host, port = found[0].host, found[0].port
-        print("using %s:%d %s" % (host, port, found[0].label))
+        # Bare `symcast`, like bare `scrcpy`: find the phone by itself.
+        host, port = _auto_target(args.discover)
+        if host is None:
+            ap.error("no phone found over USB or Wi-Fi: start SymbioLink on the phone, "
+                     "or pass its IP (symcast 192.168.1.8)")
 
     from PyQt5 import QtWidgets
     from symbiolink.mirror import MirrorWindow
