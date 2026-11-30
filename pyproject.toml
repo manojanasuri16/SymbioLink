@@ -30,6 +30,14 @@ dependencies = [
     "PyQt5>=5.15",
 ]
 
+[project.optional-dependencies]
+# USB cable through libusb instead of the serial driver: Windows (WinUSB via
+# Zadig), macOS, or Linux without the udev rule. Untested on Windows/macOS.
+usb = [
+    "pyusb>=1.2",
+    "libusb-package>=1.0; sys_platform == 'win32' or sys_platform == 'darwin'",
+]
+
 [project.urls]
 Homepage = "https://github.com/manojanasuri16/SymbioLink"
 Repository = "https://github.com/manojanasuri16/SymbioLink"

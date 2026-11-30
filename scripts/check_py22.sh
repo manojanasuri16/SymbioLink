@@ -16,7 +16,7 @@ CHECKER=${CHECKER:-$ROOT/../retrosend/pys60/tools/check_py22.py}
 }
 
 out=$(python3 "$CHECKER" "$ROOT"/phone/server/*.py "$ROOT"/phone/platforms/*.py \
-    "$ROOT"/phone/devices/*.py 2>&1) || true
+    "$ROOT"/phone/devices/*.py "$ROOT"/phone/lib/*.py 2>&1) || true
 printf '%s\n' "$out"
 case "$out" in
     *"issue(s)"*) echo "python 2.2 syntax: FAILED" >&2; exit 1 ;;

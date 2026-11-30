@@ -20,7 +20,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "phone", "devices"))
 
-from symbiolink import proto  # noqa: E402
+from symbiolink import framebuf, proto  # noqa: E402
 from symbiolink.transport import ANNOUNCE_MAGIC, ANNOUNCE_PORT, DEFAULT_PORT  # noqa: E402
 from n79 import KEYS  # noqa: E402  (the same key table the phone uses)
 
@@ -51,7 +51,7 @@ TINY_JPEG = bytes.fromhex(
 )
 
 CAPS = {
-    "screen": {"state": "ok", "detail": "fake phone"},
+    "screen": {"state": "ok", "detail": "fake phone", "formats": ["rgb565z", "jpeg"]},
     "input": {"state": "ok", "detail": "fake phone: keys are logged",
               "keys": sorted(KEYS), "text": True},
     "fs": {"state": "ok", "detail": "fake phone"},
@@ -78,7 +78,8 @@ FAKE_SIS_ERRORS = {"corrupt": (-30472, "KSWInstErrFileCorrupted: the SIS file is
 
 class FakePhone:
     def __init__(self, root, port=DEFAULT_PORT, announce=False, announce_port=ANNOUNCE_PORT,
-                 model="Simulated phone", server="symbiolink simulator"):
+                 model="Simulated phone", server="symbiolink simulator",
+                 formats=("rgb565z", "jpeg")):
         self.root = os.path.abspath(root)
         os.makedirs(self.root, exist_ok=True)
         self.port = port
@@ -93,6 +94,11 @@ class FakePhone:
         self.keys = []           # (name, action) received, in order
         self.texts = []          # input.text strings received
         self.frame_no = 0
+        self.formats = list(formats)   # ["jpeg"] = an old phone without capture_delta
+        self.stream_format = None
+        self.delta_pieces = []         # sizes of the rgb565z payloads sent
+        self.keyframe_requests = 0
+        self._stream_key = False
         self._send_lock = threading.Lock()
         self._stream = None      # threading.Event that stops the stream thread
         self.installed = {}      # uid -> drive (pkg.install on the fake phone)
@@ -227,11 +233,16 @@ class FakePhone:
         self.send_json(proto.TYPE_RES, seq, {
             "ok": True, "proto": 1, "server": self.server,
             "device": {"model": self.model, "platform": "fake", "screen": [240, 320]},
-            "caps": CAPS,
+            "caps": self.caps(),
         })
 
     def op_caps(self, seq, args):
-        self.send_json(proto.TYPE_RES, seq, {"caps": CAPS})
+        self.send_json(proto.TYPE_RES, seq, {"caps": self.caps()})
+
+    def caps(self):
+        caps = dict(CAPS)
+        caps["screen"] = dict(CAPS["screen"], formats=list(self.formats))
+        return caps
 
     def op_info(self, seq, args):
         self.send_json(proto.TYPE_RES, seq, {
@@ -312,10 +323,32 @@ class FakePhone:
 
     # ----------------------------------------------------------- mirror ops
     def make_frame(self, quality=50):
-        """A synthetic 240x320 phone screen that changes every call."""
+        """A synthetic 240x320 phone screen that changes every call, as JPEG."""
+        img = self.make_image()
+        if img is None:
+            return TINY_JPEG
+        import io
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=quality)
+        return out.getvalue()
+
+    def make_rgb565(self):
+        """The next synthetic screen as RGB565 little-endian bytes."""
+        img = self.make_image()
+        if img is None:
+            # No Pillow: a flat screen whose colour still changes per frame.
+            v = (self.frame_no * 2113) & 0xFFFF
+            return bytes([v & 0xFF, v >> 8]) * (240 * 320)
+        r, g, b = img.split()
+        from PIL import ImageChops
+        lo = ImageChops.add(g.point(lambda v: (v & 0x1C) << 3), b.point(lambda v: v >> 3))
+        hi = ImageChops.add(r.point(lambda v: v & 0xF8), g.point(lambda v: v >> 5))
+        return Image.merge("LA", (lo, hi)).tobytes()
+
+    def make_image(self):
         self.frame_no += 1
         if Image is None:
-            return TINY_JPEG
+            return None
         n = self.frame_no
         img = Image.new("RGB", (240, 320), (16, 24, 48))
         d = ImageDraw.Draw(img)
@@ -331,10 +364,7 @@ class FakePhone:
         d.rectangle([0, 300, 239, 319], fill=(40, 60, 120))
         d.text((4, 304), "Options", fill=(255, 255, 255))
         d.text((196, 304), "Exit", fill=(255, 255, 255))
-        import io
-        out = io.BytesIO()
-        img.save(out, "JPEG", quality=quality)
-        return out.getvalue()
+        return img
 
     def _quality(self, args):
         return max(10, min(95, int(args.get("quality") or 50)))
@@ -354,20 +384,42 @@ class FakePhone:
         q = self._quality(args)
         interval = max(0, int(args.get("interval_ms") or 0))
         max_frames = int(args.get("max_frames") or 0)
-        self.send_json(proto.TYPE_RES, seq, {
-            "ok": True, "mime": "image/jpeg", "quality": q, "interval_ms": interval,
-            "max_frames": max_frames, "source": "fake",
-        })
+        fmt = args.get("format") or "jpeg"
+        if fmt not in self.formats:
+            fmt = "jpeg"
+        reply = {"ok": True, "mime": "image/jpeg", "quality": q, "interval_ms": interval,
+                 "max_frames": max_frames, "source": "fake"}
+        if "rgb565z" in self.formats:      # an old server sends no "format"
+            reply["format"] = fmt
+            if fmt == "rgb565z":
+                reply["mime"] = "application/x-symbiolink-rgb565z"
+        self.send_json(proto.TYPE_RES, seq, reply)
         stop = threading.Event()
         self._stream = stop
         self._stream_count = 0
+        self._stream_key = True
+        self.stream_format = fmt
+        state = {"prev": None, "frame": 0}
+
+        def next_pieces():
+            if fmt != "rgb565z":
+                return [self.make_frame(q)]
+            cur = self.make_rgb565()
+            key, self._stream_key = self._stream_key, False
+            state["frame"] += 1
+            pieces = framebuf.encode(None if key else state["prev"], cur, 240, 320,
+                                     state["frame"], key=key)
+            state["prev"] = cur
+            self.delta_pieces.extend(len(p) for p in pieces)
+            return pieces
 
         def run():
             # ~15 fps unless the client asked for slower; a real N79 is slower.
             delay = max(interval / 1000.0, 1 / 15.0)
             try:
                 while not stop.is_set():
-                    self.send_frame(proto.TYPE_DATA, seq, self.make_frame(q))
+                    for piece in next_pieces():
+                        self.send_frame(proto.TYPE_DATA, seq, piece)
                     self._stream_count += 1
                     if max_frames and self._stream_count >= max_frames:
                         self._stream = None
@@ -386,6 +438,11 @@ class FakePhone:
         if stop is not None:
             stop.set()
             self._stream_thread.join(timeout=2)
+
+    def op_screen_stream_key(self, seq, args):
+        self.keyframe_requests += 1
+        self._stream_key = True
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "streaming": self._stream is not None})
 
     def op_screen_stream_stop(self, seq, args):
         running = self._stream is not None
@@ -567,6 +624,133 @@ class FakePhone:
                     logs.append({"path": drive + name,
                                  "size": os.path.getsize(os.path.join(folder, name))})
         self.send_json(proto.TYPE_RES, seq, {"ok": True, "logs": logs})
+
+    # ------------------------------------------- 0.6 feature ops (features.py)
+    FAKE_SMS = {"inbox": [{"id": 1, "time": 1700000000, "address": "+100",
+                           "text": "hello", "unread": True}],
+                "sent": [{"id": 2, "time": 1700000100, "address": "+200",
+                          "text": "reply"}]}
+    FAKE_VCF = b"BEGIN:VCARD\r\nVERSION:2.1\r\nN:Doe;Ann\r\nTEL;CELL:+100\r\nEND:VCARD\r\n"
+
+    def push_event(self, event):
+        """Tests: deliver an event to the subscriber (or queue it)."""
+        event = dict(event, ts=int(time.time()))
+        seq = getattr(self, "_event_seq", None)
+        if seq is None:
+            self.__dict__.setdefault("event_queue", []).append(event)
+        else:
+            self.send_json(proto.TYPE_DATA, seq, event)
+
+    def op_events_subscribe(self, seq, args):
+        self._event_seq = seq
+        pending, self.event_queue = list(getattr(self, "event_queue", [])), []
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "push": True,
+                                             "pending": pending, "errors": []})
+
+    def op_events_poll(self, seq, args):
+        out, self.event_queue = list(getattr(self, "event_queue", [])), []
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "events": out, "errors": []})
+
+    def op_sms_list(self, seq, args):
+        folder = args.get("folder") or "inbox"
+        msgs = self.FAKE_SMS.get(folder, [])
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "folder": folder,
+                                             "total": len(msgs),
+                                             "messages": msgs[:int(args.get("limit") or 50)]})
+
+    def op_sms_send(self, seq, args):
+        if not args.get("confirm"):
+            raise ValueError("sms.send needs confirm=true")
+        self.__dict__.setdefault("sms_sent", []).append((args["number"], args["text"]))
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "number": args["number"],
+                                             "length": len(args["text"])})
+
+    def op_contacts_list(self, seq, args):
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "count": 1, "contacts": [
+            {"id": 1, "name": "Ann Doe", "numbers": ["+100"]}]})
+
+    def op_contacts_export(self, seq, args):
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "count": 1,
+                                             "size": len(self.FAKE_VCF)})
+        self.send_frame(proto.TYPE_DATA, seq, self.FAKE_VCF)
+
+    def op_contacts_import(self, seq, args):
+        target = self.local_path(args.get("path"))
+        with open(target, "rb") as fh:
+            self.__dict__.setdefault("vcf_imported", []).append(fh.read())
+        if args.get("remove"):
+            os.remove(target)
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "imported": 1})
+
+    clipboard = ""
+    app_py_calls = 0
+
+    def op_app_py(self, seq, args):
+        self.app_py_calls += 1
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "uid": "e7a3d601", "code": 0,
+                                             "result": "ok", "reconnect_after": 12})
+
+    def op_clip_get(self, seq, args):
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "text": self.clipboard,
+                                             "length": len(self.clipboard)})
+
+    def op_clip_set(self, seq, args):
+        if "text" not in args:
+            raise ValueError("clip.set needs text")
+        self.clipboard = args["text"]
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "length": len(self.clipboard)})
+
+    def op_py_exec(self, seq, args):
+        import contextlib
+        import io
+        import traceback
+        if getattr(self, "py_ns", None) is None or args.get("reset"):
+            self.py_ns = {}
+        buf = io.StringIO()
+        out = {"ok": True, "mode": "exec"}
+        with contextlib.redirect_stdout(buf):
+            try:
+                try:
+                    code = compile(args.get("code", ""), "<symdb>", "eval")
+                    out["mode"] = "eval"
+                except SyntaxError:
+                    code = compile(args.get("code", ""), "<symdb>", "exec")
+                value = eval(code, self.py_ns)
+                if out["mode"] == "eval" and value is not None:
+                    out["result"] = repr(value)
+            except Exception:
+                out["ok"] = False
+                out["error"] = traceback.format_exc()
+        out["out"] = buf.getvalue()
+        self.send_json(proto.TYPE_RES, seq, out)
+
+    def op_camera_snap(self, seq, args):
+        w, h = args.get("size") or [640, 480]
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "mime": "image/jpeg",
+                                             "width": w, "height": h,
+                                             "size": len(TINY_JPEG)})
+        self.send_frame(proto.TYPE_DATA, seq, TINY_JPEG)
+
+    def op_audio_record(self, seq, args):
+        path = args.get("path") or "C:\\Data\\symbiolink_rec.wav"
+        target = self.local_path(path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as fh:
+            fh.write(b"RIFF" + b"\0" * 40)
+        self._rec = path
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "path": path,
+                                             "seconds": args.get("seconds")})
+
+    def op_audio_status(self, seq, args):
+        path = getattr(self, "_rec", None)
+        out = {"ok": True, "recording": False}
+        if path:
+            out["path"] = path
+            out["size"] = os.path.getsize(self.local_path(path))
+        self.send_json(proto.TYPE_RES, seq, out)
+
+    def op_audio_stop(self, seq, args):
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "stopped": False})
 
 
 def main(argv=None):

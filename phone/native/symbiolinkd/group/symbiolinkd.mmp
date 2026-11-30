@@ -1,0 +1,34 @@
+// symbiolinkd.exe: SymbioLink's background server (core SL/1 ops in C++, no
+// UI, no Python; see ../src/symbiolinkd.cpp and docs/ARCHITECTURE.md).
+// Started at boot by the startup list and by the app (single instance).
+//
+// Capabilities: the app's set (NetworkServices LocalServices ReadUserData
+// WriteUserData UserEnvironment SwEvent TrustedUI PowerMgmt) plus AllFiles,
+// to read the pairing keys in the app's private folder
+// (C:\private\e7a3d601\) and for adb-like file access. All self-sign on an
+// Open4All phone (same requirement as the app).
+TARGET          symbiolinkd.exe
+TARGETTYPE      exe
+UID             0x100039CE 0xE7A3D5FB
+SECUREID        0xE7A3D5FB
+VENDORID        0
+CAPABILITY      LocalServices NetworkServices ReadUserData WriteUserData UserEnvironment SwEvent TrustedUI PowerMgmt AllFiles
+EPOCSTACKSIZE   0x10000
+EPOCHEAPSIZE    0x10000 0x800000
+
+SYSTEMINCLUDE   \epoc32\include
+USERINCLUDE     ..\src
+SOURCEPATH      ..\src
+SOURCE          symbiolinkd.cpp sljson.cpp slauth.cpp slscreen.cpp
+
+// silent install helper shared with _symbiolink.pyd and the updater; the
+// SW Installer Launcher headers are unpacked by scripts/build_native.sh
+USERINCLUDE     ..\..\common
+USERINCLUDE     ..\..\_symbiolink\swinst
+SOURCEPATH      ..\..\common
+SOURCE          swisilent.cpp
+
+LIBRARY         euser.lib efsrv.lib esock.lib insock.lib commdb.lib hal.lib
+LIBRARY         ws32.lib fbscli.lib imageconversion.lib ezlib.lib
+LIBRARY         apgrfx.lib apparc.lib sysutil.lib hash.lib
+LIBRARY         bafl.lib etext.lib estor.lib

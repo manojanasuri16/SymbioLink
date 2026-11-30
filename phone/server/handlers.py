@@ -9,6 +9,9 @@
 import os
 import time
 
+import features
+import clipboard
+
 UPLOAD_CHUNK_LIMIT = 65536
 FRAME_LIMIT = 65536          # one SL/1 payload: a stream frame is one DATA frame
 DEFAULT_QUALITY = 50
@@ -217,13 +220,14 @@ REBOOT_REASON = ('no restart API in the public S60 3rd SDKs (RStarterSession / '
                  'off and Power::PowerDown needs the domain manager)')
 
 
-class Handlers(object):
+class Handlers(features.Features, clipboard.Clipboard):
     def __init__(self, platform, server_version):
         self.platform = platform
         self.server_version = server_version
         self.upload = None   # dict(fh, got, path, want)
         self.foreground = 1  # updated by the app's focus callback
         self.after_reply = None  # callable the server runs once the reply is out
+        self.link_caps = None    # callable -> dict, set by linkserver.py
         # Uptime when the server started: decides "started_at_boot".
         self.start_uptime = -1
         try:
@@ -507,7 +511,17 @@ class Handlers(object):
                 'bootstart': self.bootstart_state(),
                 'fs': {'state': 'ok', 'detail': 'os module'},
                 'battery': self.platform.battery_capability()}
+        try:
+            caps.update(self.feature_caps())
+            caps['clipboard'] = self.clip_caps()
+        except Exception, e:
+            caps['features'] = {'state': 'unsupported', 'detail': str(e)}
         caps.update(self.platform.extra_capabilities())
+        if self.link_caps is not None:
+            try:
+                caps.update(self.link_caps())   # linkserver: auth, tunnels, bluetooth
+            except Exception:
+                pass
         return {'caps': caps}, None
 
     def _input_capability(self):
@@ -680,9 +694,40 @@ class Handlers(object):
             max_frames = int(args.get('max_frames') or 0)
         except:
             max_frames = 0
-        return ({'ok': True, 'mime': 'image/jpeg', 'quality': self._quality(args),
+        fmt = self.stream_format(args.get('format'))
+        mime = 'image/jpeg'
+        if fmt == 'rgb565z':
+            mime = 'application/x-symbiolink-rgb565z'
+        return ({'ok': True, 'mime': mime, 'format': fmt,
+                 'quality': self._quality(args),
                  'interval_ms': interval, 'max_frames': max_frames,
                  'source': self.platform.screen_source()}, None)
+
+    def screen_formats(self):
+        f = getattr(self.platform, 'screen_formats', None)
+        if f is None:
+            return ['jpeg']
+        try:
+            return f()
+        except Exception:
+            return ['jpeg']
+
+    def stream_format(self, wanted):
+        """The stream format to use: the requested one when this phone has it,
+        else jpeg (the client falls back on the 'format' in the reply)."""
+        wanted = str(wanted or 'jpeg')
+        if wanted in self.screen_formats():
+            return wanted
+        return 'jpeg'
+
+    def encode_delta(self, full):
+        """rgb565z: list of DATA payloads, [] when the screen is unchanged."""
+        return self.platform.screen_delta(full)
+
+    def stream_stopped(self):
+        f = getattr(self.platform, 'delta_free', None)
+        if f is not None:
+            f()
 
     # ----------------------------------------------------------------- input
     def input_key(self, args):
@@ -727,7 +772,8 @@ class Handlers(object):
            'screen.stream', 'input.key', 'input.text',
            'pkg.install', 'pkg.uninstall', 'app.list', 'app.start',
            'proc.list', 'proc.kill', 'sys.reboot', 'sys.bootstart', 'net.ap',
-           'log.read', 'log.list')
+           'log.read', 'log.list') + features.Features.FEATURE_OPS + \
+        clipboard.Clipboard.CLIP_OPS
 
     def dispatch(self, op, args):
         if op not in self.OPS:

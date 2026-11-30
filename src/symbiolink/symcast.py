@@ -4,6 +4,9 @@
     symcast --discover              # first phone announcing on the LAN
     symcast --usb                   # USB cable (symbiolink_usb.exe relay on the phone)
     symcast --fake                  # demo against the fake phone (from a clone)
+    symcast --record out.mp4        # also record (ffmpeg)
+
+Drop a .sis/.sisx on the window to install it, any other file to push it to E:\\.
 """
 
 import argparse
@@ -60,20 +63,30 @@ def _auto_target(discover_only=False):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="symcast", description="live screen mirror for SymbioLink phones")
     ap.add_argument("host", nargs="?", help="phone IP (or host:port)")
+    ap.add_argument("-s", "--serial", metavar="SPEC",
+                    help="device like symdb -s: IP[:port], usb, usblib, bt:MAC, id:<id>")
     ap.add_argument("--discover", action="store_true", help="use the first phone found by UDP discovery")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--usb", nargs="?", const="auto", metavar="DEV",
                     help="use the USB cable (auto-detects /dev/ttyACM*, or give DEV)")
     ap.add_argument("--scale", type=float, default=2.0, help="initial window scale (default 2)")
     ap.add_argument("--quality", type=int, default=50, help="JPEG quality 1-100 (default 50)")
-    ap.add_argument("--record", metavar="FILE", help="record to MJPEG AVI (ffmpeg) or a JPEG directory")
+    ap.add_argument("--record", metavar="FILE",
+                    help="record to a video file, e.g. out.mp4 (variable frame rate, real frame "
+                         "times; needs ffmpeg, else a JPEG directory + timestamps.txt)")
+    ap.add_argument("--format", choices=["rgb565z", "jpeg"], default="rgb565z",
+                    help="stream format: rgb565z = changed areas only, lossless, faster "
+                         "(default; falls back to jpeg on old phones), jpeg = whole frames")
     ap.add_argument("--fake", action="store_true", help="start the fake phone on localhost (source checkout only)")
     ap.add_argument("--version", action="version", version="symcast " + __version__)
     args = ap.parse_args(argv)
 
     fake = None
     host, port = args.host, args.port
-    if args.usb:
+    if args.serial:
+        from symbiolink.targets import normalize_spec
+        host, port = normalize_spec(args.serial), 0
+    elif args.usb:
         host, port = ("usb" if args.usb == "auto" else "usb:" + args.usb), 0
     elif host and ":" in host and not host.startswith("usb"):
         host, p = host.rsplit(":", 1)
@@ -86,7 +99,7 @@ def main(argv=None):
         from fake_phone import FakePhone
         fake = FakePhone("/tmp/symbiolink-fake", port).start()
         host = "127.0.0.1"
-    elif args.usb:
+    elif args.usb or args.serial:
         pass
     elif args.discover or not host:
         # Bare `symcast`, like bare `scrcpy`: find the phone by itself.
@@ -99,7 +112,7 @@ def main(argv=None):
     from symbiolink.mirror import MirrorWindow
 
     app = QtWidgets.QApplication(sys.argv[:1])
-    win = MirrorWindow(host, port, args.scale, args.quality, args.record)
+    win = MirrorWindow(host, port, args.scale, args.quality, args.record, args.format)
     win.show()
     rc = app.exec_()
     if fake:

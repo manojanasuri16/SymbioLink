@@ -9,3 +9,6 @@
 # Must sort before 73-seat-late.rules or TAG+="uaccess" is ignored.
 ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0421", RUN+="/bin/sh -c 'modprobe cdc_acm; echo 0421 $attr{idProduct} 02 > /sys/bus/usb/drivers/cdc_acm/new_id || true'"
 SUBSYSTEM=="tty", KERNEL=="ttyACM*", ATTRS{idVendor}=="0421", MODE="0660", GROUP="uucp", TAG+="uaccess"
+# 3. (0.6) The USB device node itself, for the libusb transport
+#    (symdb -s usblib, pip install 'symbiolink[usb]').
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0421", MODE="0660", GROUP="uucp", TAG+="uaccess"

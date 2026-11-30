@@ -21,6 +21,8 @@ from symbiolink.device import (
     sis_package_uid,
     sis_packages,
 )
+from symbiolink.auth import AuthError
+from symbiolink.targets import normalize_spec
 from symbiolink.transport import DEFAULT_PORT
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
@@ -39,7 +41,7 @@ def udev_rule_path():
 
 def target_from_args(args):
     """-s host[:port] > $SYMDB_DEVICE > last connect > single discovered phone."""
-    spec = args.device or os.environ.get("SYMDB_DEVICE")
+    spec = normalize_spec(args.device or os.environ.get("SYMDB_DEVICE") or "")
     if spec:
         return parse_spec(spec)
     last = load_state().get("last")
@@ -56,7 +58,8 @@ def target_from_args(args):
 
 
 def parse_spec(spec):
-    if is_usb_spec(spec):
+    spec = normalize_spec(spec)
+    if is_usb_spec(spec) or spec.startswith(("usblib", "bt:", "id:")):
         return spec, 0
     host, _, port = spec.partition(":")
     return host, int(port or DEFAULT_PORT)
@@ -68,6 +71,22 @@ def open_device(args):
 
 
 def cmd_devices(args):
+    if not args.discover:
+        from symbiolink import targets
+        last = load_state().get("last")
+        rows = []
+        for f in targets.list_devices(args.wait, bt=args.bt, probe=not args.no_probe):
+            mark = "*" if last == f.spec else " "
+            rows.append((mark + f.spec, f.transport, f.model, f.phone_id or "-", f.state))
+        if not rows:
+            print("no phones found (USB, Wi-Fi%s); start the SymbioLink app on the phone"
+                  % (", Bluetooth" if args.bt else ""))
+            print("Wi-Fi: this PC's firewall may block UDP port 47021 "
+                  "(e.g. sudo ufw allow from 192.168.0.0/16 to any port 47021 "
+                  "proto udp), or connect directly: symdb connect <phone-ip>")
+            return 1
+        print_table(rows, ("SPEC", "VIA", "MODEL", "ID", "STATE"))
+        return 0
     found = discover(args.wait)
     if not found:
         print("no phones announced (start the SymbioLink app on the phone)")
@@ -85,22 +104,29 @@ def cmd_devices(args):
 def cmd_connect(args):
     if args.usb:
         host, port = ("usb" if args.usb == "auto" else "usb:" + args.usb), 0
+    elif args.usblib:
+        host, port = ("usblib" if args.usblib == "auto" else "usblib:" + args.usblib), 0
     else:
         host, port = parse_spec(args.address) if args.address else target_from_args(args)
     dev = connect(host, port, timeout=args.timeout)
     info = dev.hello_info or {}
-    if is_usb_spec(host):
+    if is_usb_spec(host) or host.startswith(("usblib", "bt:", "id:")):
         # remember "usb" for auto-detect, or the exact tty when one was given
         where = host
-        label = "USB %s" % dev.transport.path
+        label = "%s %s" % ("USB" if host.startswith("usb") else host.split(":")[0],
+                           getattr(dev.transport, "path", None) or getattr(dev.transport, "spec", host))
     else:
         where = label = "%s:%d" % (host, port)
     dev.close()
     state = load_state()
     wifi = [w for w in (state.get("wifi") or []) if w != where]
-    if not is_usb_spec(host):
+    if not (is_usb_spec(host) or host.startswith(("usblib", "bt:", "id:"))):
         wifi.insert(0, where)
     save_state({"last": where, "wifi": wifi[:5]})
+    auth = dev.auth_info
+    if auth.get("phone_id"):
+        print("  id:     %s (%s)" % (auth["phone_id"], "USB, trusted" if auth.get("trusted")
+                                     else "paired" if auth.get("state") == "ok" else auth.get("state")))
     print("connected to %s" % label)
     print("  device: %s" % info.get("device", {}).get("model", "unknown"))
     print("  server: %s" % info.get("server", "?"))
@@ -293,6 +319,9 @@ def cmd_shell(args):
                 res = dev.kill(name=target, force=args.force)
             for name in res.get("killed", []):
                 print("killed %s" % name)
+        elif what == "py":
+            from symbiolink import featurecli
+            return featurecli.shell_py(args, dev, rest)
         else:
             raise SystemExit("unknown shell command %r" % what)
     finally:
@@ -393,6 +422,38 @@ def cmd_uninstall(args):
     return 1
 
 
+def logcat_all(dev, args):
+    """No PATH: every *_log.txt the phone lists (crash log included), each
+    line prefixed with its file name; -f keeps following all of them."""
+    offsets = {}
+    while True:
+        logs = [e["path"] for e in dev.log_list()]
+        crash = "E:\\symbiolink_crash_log.txt"
+        if not args.list and crash not in logs and not offsets:
+            print("(no %s yet: apps log crashes there after "
+                  "'import symbiolink_crash; symbiolink_crash.install()')" % crash,
+                  file=sys.stderr)
+        for path in logs:
+            if path not in offsets:
+                offsets[path] = 0 if args.from_start else -args.tail
+            while True:
+                try:
+                    head, blob = dev.log_read(path, offset=offsets[path])
+                except RemoteError:
+                    break
+                if blob:
+                    name = path.rsplit("\\", 1)[-1]
+                    for line in blob.decode("utf-8", "replace").splitlines():
+                        print("[%s] %s" % (name, line))
+                    sys.stdout.flush()
+                offsets[path] = int(head.get("offset", 0))
+                if not (int(head.get("size", 0)) and offsets[path] < int(head.get("file_size", 0))):
+                    break
+        if not args.follow:
+            return 0
+        time.sleep(args.interval)
+
+
 def cmd_logcat(args):
     dev = open_device(args)
     try:
@@ -401,7 +462,7 @@ def cmd_logcat(args):
                 print("%10d %s" % (int(entry.get("size", 0)), entry.get("path")))
             return 0
         if not args.path:
-            raise SystemExit("usage: symdb logcat PATH [-f] [--from-start] | --list")
+            return logcat_all(dev, args)
         offset = 0 if args.from_start else -args.tail
         out = sys.stdout.buffer
         while True:
@@ -659,12 +720,20 @@ def cmd_setup_udev(args):
 def build_parser():
     parser = argparse.ArgumentParser(prog="symdb", description=__doc__)
     parser.add_argument("--version", action="version", version="symdb " + __version__)
-    parser.add_argument("-s", "--device", help="host[:port], usb or usb:/dev/ttyACMn (before the command)")
+    parser.add_argument("-s", "--device", metavar="SERIAL",
+                        help="which phone (like adb -s, before the command): host[:port], "
+                             "usb, usb:/dev/ttyACMn, usblib[:BUS-ADDR], bt:MAC[/CH], a phone "
+                             "id from 'symdb devices', or a Bluetooth address")
     parser.add_argument("--timeout", type=float, default=8.0)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("devices", help="list phones announcing on the network")
-    p.add_argument("--discover", action="store_true", help="(default) listen for announcements")
+    p = sub.add_parser("devices", help="list phones: USB, Wi-Fi announcements, --bt Bluetooth")
+    p.add_argument("--discover", action="store_true",
+                   help="only Wi-Fi announcements (the 0.5 output)")
+    p.add_argument("--bt", action="store_true",
+                   help="also probe the Bluetooth devices BlueZ knows (pair the phone first)")
+    p.add_argument("--no-probe", action="store_true",
+                   help="do not open USB/Bluetooth ports to ask the phone (faster)")
     p.add_argument("--wait", type=float, default=2.0, help="seconds to listen (default 2)")
     p.set_defaults(func=cmd_devices)
 
@@ -672,6 +741,9 @@ def build_parser():
     p.add_argument("address", nargs="?", help="host[:port]; omit to use discovery/last")
     p.add_argument("--usb", nargs="?", const="auto", metavar="DEV",
                    help="use the USB cable (auto-detects /dev/ttyACM*, or give DEV)")
+    p.add_argument("--usblib", nargs="?", const="auto", metavar="BUS-ADDR",
+                   help="the USB cable through libusb (pip install 'symbiolink[usb]'; "
+                        "Windows/macOS, or Linux without the udev rule)")
     p.set_defaults(func=cmd_connect)
 
     p = sub.add_parser("disconnect", help="forget the remembered phone")
@@ -683,9 +755,10 @@ def build_parser():
     p = sub.add_parser("shell", help="run a command on the phone",
                        description="info | battery | ls [PATH] | mkdir PATH | rm PATH | "
                                    "pm list [FILTER] | start <uid|name> | am start <uid|name> | "
-                                   "ps | kill <uid|name> [--force]")
+                                   "ps | kill <uid|name> [--force] | py [-c CODE]")
     p.add_argument("what", choices=["info", "battery", "ls", "mkdir", "rm",
-                                     "pm", "start", "am", "ps", "kill"])
+                                     "pm", "start", "am", "ps", "kill", "py"])
+    p.add_argument("-c", dest="code", help="py: run CODE on the phone and exit")
     p.add_argument("rest", nargs="*", help="arguments of the command")
     p.add_argument("--force", action="store_true",
                    help="kill: allow core system processes")
@@ -770,6 +843,12 @@ def build_parser():
     p.add_argument("-y", "--yes", action="store_true", help="do not ask for confirmation")
     p.set_defaults(func=cmd_setup_udev)
 
+    from symbiolink import featurecli
+    featurecli.add_parsers(sub)
+
+    from symbiolink import linkcli
+    linkcli.add_parsers(sub)
+
     return parser
 
 
@@ -777,7 +856,7 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (RemoteError, proto.ProtocolError) as exc:
+    except (RemoteError, proto.ProtocolError, AuthError) as exc:
         print("symdb: %s" % exc, file=sys.stderr)
         return 2
     except OSError as exc:

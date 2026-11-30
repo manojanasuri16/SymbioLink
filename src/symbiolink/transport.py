@@ -286,3 +286,385 @@ def discover(seconds=2.0, port=ANNOUNCE_PORT):
     finally:
         sock.close()
     return found
+
+
+# ------------------------------------------------------------------ Bluetooth
+BT_SERVICE_NAME = "SymbioLink"
+BT_PROBE_CHANNELS = range(1, 13)
+
+
+class BtTransport(TcpTransport):
+    """Bluetooth RFCOMM (Linux/BlueZ: socket.AF_BLUETOOTH). The phone
+    advertises an RFCOMM service named SymbioLink when Options > Bluetooth is
+    on. The channel comes from the spec (bt:MAC/CH), the Wi-Fi announcement,
+    the last one that worked, or a probe of channels 1-12 with hello."""
+
+    def __init__(self, addr, channel=None, timeout=8.0):
+        super().__init__(addr, 0, timeout)
+        self.addr = addr.upper()
+        self.channel = channel
+
+    @classmethod
+    def from_spec(cls, spec, timeout=8.0):
+        body = spec[3:] if spec.startswith("bt:") else spec
+        addr, _, chan = body.partition("/")
+        if len(addr.split(":")) != 6:
+            raise ValueError("Bluetooth address must look like bt:00:11:22:33:44:55[/CH]")
+        return cls(addr, int(chan) if chan else None, timeout)
+
+    def _connect(self, channel, timeout):
+        if not hasattr(socket, "AF_BLUETOOTH"):
+            raise OSError("this Python has no Bluetooth sockets (Linux/BlueZ only)")
+        sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+        sock.settimeout(timeout)
+        try:
+            sock.connect((self.addr, channel))
+        except OSError:
+            sock.close()
+            raise
+        return sock
+
+    def open(self):
+        if self.channel is None:
+            self.channel = _bt_cached_channel(self.addr)
+        if self.channel is not None:
+            try:
+                self.sock = self._connect(self.channel, self.timeout)
+            except OSError:
+                if not _bt_cached_channel(self.addr):
+                    raise
+                self.channel = None
+        if self.channel is None:
+            self.sock, self.channel = self._probe()
+        self.sock.settimeout(self.timeout)
+        _bt_remember_channel(self.addr, self.channel)
+        return self
+
+    def _probe(self):
+        from . import proto
+        errors = []
+        for ch in BT_PROBE_CHANNELS:
+            try:
+                sock = self._connect(ch, 4.0)
+            except OSError as exc:
+                errors.append("%d: %s" % (ch, exc.strerror or exc))
+                continue
+            try:
+                sock.sendall(proto.pack_json(proto.TYPE_REQ, 0x7FFFFFF0,
+                                             {"op": "hello", "args": {"client": "probe",
+                                                                      "proto": 1, "hello": 2}}))
+                sock.settimeout(3.0)
+                frame = proto.read_frame(sock)
+                if frame.seq == 0x7FFFFFF0:
+                    return sock, ch
+            except (OSError, proto.ProtocolError) as exc:
+                errors.append("%d: %s" % (ch, exc))
+            sock.close()
+        raise OSError("no SymbioLink RFCOMM service on %s (is Options > Bluetooth on "
+                      "in the app, and the phone paired in the system Bluetooth "
+                      "settings?): %s" % (self.addr, "; ".join(errors[:4])))
+
+
+def _bt_state_file():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "symbiolink", "bt.json")
+
+
+def _bt_cached_channel(addr):
+    try:
+        with open(_bt_state_file(), "r", encoding="utf-8") as fh:
+            return int(json.load(fh).get(addr.upper()))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _bt_remember_channel(addr, channel):
+    path = _bt_state_file()
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        data = {}
+    if data.get(addr.upper()) == channel:
+        return
+    data[addr.upper()] = channel
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, sort_keys=True)
+    except OSError:
+        pass
+
+
+def bt_known_devices():
+    """[(MAC, name)] BlueZ knows (paired or seen), via bluetoothctl. No
+    inquiry scan: pair the phone in the system Bluetooth settings first."""
+    import shutil
+    import subprocess
+    if not shutil.which("bluetoothctl"):
+        return []
+    try:
+        out = subprocess.run(["bluetoothctl", "devices"], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found = []
+    for line in out.splitlines():
+        parts = line.split(" ", 2)
+        if len(parts) >= 2 and parts[0] == "Device" and len(parts[1].split(":")) == 6:
+            found.append((parts[1].upper(), parts[2] if len(parts) > 2 else ""))
+    return found
+
+
+# ---------------------------------------------------------- USB via libusb
+USB_NOKIA = 0x0421
+CDC_COMM, CDC_DATA = 0x02, 0x0A
+ACM_SUBCLASS, ACM_VENDOR_PROTO = 0x02, 0xFF
+CDC_SET_LINE_CODING, CDC_SET_CONTROL_LINE_STATE = 0x20, 0x22
+
+
+def _usb_core():
+    try:
+        import usb.core
+        import usb.util
+    except ImportError:
+        raise OSError("the libusb transport needs pyusb: pip install 'symbiolink[usb]' "
+                      "(and libusb; on Windows bind WinUSB with Zadig, see README)")
+    return usb
+
+
+def _usb_find(usb):
+    """All Nokia devices; uses the libusb DLL from the libusb-package wheel
+    when it is installed (Windows/macOS have no system libusb by default)."""
+    backend = None
+    try:
+        import libusb_package
+        backend = libusb_package.get_libusb1_backend()
+    except Exception:  # noqa: BLE001 - optional
+        backend = None
+    if backend is not None:
+        return list(usb.core.find(find_all=True, idVendor=USB_NOKIA, backend=backend))
+    return list(usb.core.find(find_all=True, idVendor=USB_NOKIA))
+
+
+def _acm_pairs(dev, usb):
+    """[(comm iface, data iface, data alt)] of the phone's vendor-protocol
+    ACM ports (the one symbiolink_usb.exe opens), best first."""
+    try:
+        cfg = dev.get_active_configuration()
+    except usb.core.USBError:
+        dev.set_configuration()
+        cfg = dev.get_active_configuration()
+    ifaces = {}
+    for intf in cfg:
+        ifaces.setdefault(intf.bInterfaceNumber, []).append(intf)
+    pairs = []
+    for num in sorted(ifaces):
+        comm = ifaces[num][0]
+        if (comm.bInterfaceClass, comm.bInterfaceSubClass) != (CDC_COMM, ACM_SUBCLASS):
+            continue
+        for data in ifaces.get(num + 1, []):
+            if data.bInterfaceClass == CDC_DATA and data.bNumEndpoints >= 2:
+                rank = 0 if comm.bInterfaceProtocol == ACM_VENDOR_PROTO else 1
+                pairs.append((rank, num, num + 1, data.bAlternateSetting))
+                break
+    pairs.sort()
+    return [(c, d, a) for _, c, d, a in pairs if _ == 0] or \
+           [(c, d, a) for _, c, d, a in pairs]
+
+
+def find_usblib_devices():
+    """['BUS-ADDR'] of Nokia phones visible to libusb with a usable ACM port."""
+    try:
+        usb = _usb_core()
+    except OSError:
+        return []
+    out = []
+    try:
+        devs = _usb_find(usb)
+    except usb.core.NoBackendError:
+        return []
+    for dev in devs:
+        out.append("%d-%d" % (dev.bus, dev.address))
+    return out
+
+
+class UsbLibTransport:
+    """The cable through libusb: claims the phone's vendor-protocol CDC-ACM
+    interface pair (N79: 3/4, N82: 12/13) and moves SL/1 bytes over its bulk
+    endpoints, so no serial driver or udev rule is needed. Raises DTR/RTS on
+    open and drops them on close, which is what ends the session in
+    symbiolink_usb.exe (as closing /dev/ttyACM* does on Linux).
+
+    where: None (first phone), "BUS-ADDR", or "BUS-ADDR:IFACE".
+    Untested on Windows and macOS (see README)."""
+
+    POLL = 0.25
+
+    def __init__(self, where=None, timeout=8.0):
+        self.where = where
+        self.timeout = timeout
+        self.host = "usblib" + (":" + where if where else "")
+        self.port = 0
+        self.dev = None
+        self.sock = None
+        self._stop = False
+        self._detached = []
+        self._buf = b""
+
+    def open(self):
+        usb = self._usb = _usb_core()
+        want_bus = want_addr = want_if = None
+        if self.where:
+            loc, _, iface = self.where.partition(":")
+            bus, _, addr = loc.partition("-")
+            want_bus, want_addr = int(bus), int(addr)
+            want_if = int(iface) if iface else None
+        try:
+            devs = _usb_find(usb)
+        except usb.core.NoBackendError:
+            raise OSError("pyusb found no libusb backend: install libusb-1.0")
+        devs = [d for d in devs if want_bus is None or (d.bus, d.address) == (want_bus, want_addr)]
+        if not devs:
+            raise OSError("no Nokia phone on USB (idVendor 0421) visible to libusb")
+        dev = devs[0]
+        pairs = _acm_pairs(dev, usb)
+        if want_if is not None:
+            pairs = [p for p in pairs if p[0] == want_if]
+        if not pairs:
+            raise OSError("the phone shows no CDC-ACM data port (pick PC Suite mode)")
+        comm, data, alt = pairs[0]
+        for num in (comm, data):
+            try:
+                if dev.is_kernel_driver_active(num):
+                    dev.detach_kernel_driver(num)
+                    self._detached.append(num)
+            except (NotImplementedError, usb.core.USBError):
+                pass          # Windows/macOS: no kernel driver to detach
+            try:
+                usb.util.claim_interface(dev, num)
+            except usb.core.USBError as exc:
+                self._release(dev)
+                if getattr(exc, "errno", None) == errno.EACCES:
+                    raise PermissionError(errno.EACCES, "no access to the USB device: "
+                                          "Linux needs the udev rule (symdb setup-udev), "
+                                          "Windows WinUSB via Zadig")
+                raise OSError("cannot claim USB interface %d: %s" % (num, exc))
+        try:
+            dev.set_interface_altsetting(interface=data, alternate_setting=alt)
+        except usb.core.USBError:
+            pass
+        intf = dev.get_active_configuration()[(data, alt)]
+        self.ep_in = usb.util.find_descriptor(
+            intf, custom_match=lambda e: usb.util.endpoint_direction(e.bEndpointAddress)
+            == usb.util.ENDPOINT_IN)
+        self.ep_out = usb.util.find_descriptor(
+            intf, custom_match=lambda e: usb.util.endpoint_direction(e.bEndpointAddress)
+            == usb.util.ENDPOINT_OUT)
+        if self.ep_in is None or self.ep_out is None:
+            self._release(dev)
+            raise OSError("USB interface %d has no bulk endpoints" % data)
+        self.dev, self.comm, self.data = dev, comm, data
+        self._control(True)
+        self.path = "usblib:%d-%d:%d" % (dev.bus, dev.address, comm)
+        self.sock = self
+        self._drain()
+        return self
+
+    def _control(self, up):
+        """SET_LINE_CODING 115200 8N1 + SET_CONTROL_LINE_STATE DTR|RTS (or 0).
+        Best effort: without it the relay still relays, it just cannot see
+        the end of a session."""
+        try:
+            if up:
+                self.dev.ctrl_transfer(0x21, CDC_SET_LINE_CODING, 0, self.comm,
+                                       bytes([0x00, 0xC2, 0x01, 0x00, 0, 0, 8]), 1000)
+            self.dev.ctrl_transfer(0x21, CDC_SET_CONTROL_LINE_STATE, 3 if up else 0,
+                                   self.comm, None, 1000)
+        except Exception:  # noqa: BLE001 - optional
+            pass
+
+    def _drain(self, limit=0.5):
+        end = time.time() + limit
+        while time.time() < end:
+            try:
+                if not self.ep_in.read(4096, 100):
+                    return
+            except Exception:  # noqa: BLE001 - timeout: nothing stale
+                return
+
+    def settimeout(self, timeout):
+        self.timeout = timeout
+
+    def shutdown(self, how=None):
+        self._stop = True
+
+    def recv(self, n):
+        if self._buf:
+            out, self._buf = self._buf[:n], self._buf[n:]
+            return out
+        if self.dev is None or self._stop:
+            return b""
+        usb = self._usb
+        deadline = None if self.timeout is None else time.time() + self.timeout
+        while not self._stop:
+            wait = self.POLL if deadline is None else max(0.01, min(self.POLL, deadline - time.time()))
+            try:
+                block = bytes(self.ep_in.read(max(n, 4096), int(wait * 1000)))
+            except usb.core.USBTimeoutError:
+                block = None
+            except usb.core.USBError as exc:
+                if getattr(exc, "errno", None) in (errno.ETIMEDOUT, None) and "timeout" in str(exc).lower():
+                    block = None
+                else:
+                    return b""         # unplugged
+            if block:
+                out, self._buf = block[:n], block[n:]
+                return out
+            if deadline is not None and time.time() >= deadline:
+                raise socket.timeout("USB read timed out")
+        return b""
+
+    def sendall(self, data):
+        view = memoryview(bytes(data))
+        while len(view):
+            ms = 0 if self.timeout is None else int(self.timeout * 1000)
+            try:
+                sent = self.ep_out.write(view[:16384].tobytes(), ms)
+            except self._usb.core.USBTimeoutError:
+                raise socket.timeout("USB write timed out")
+            view = view[sent:]
+
+    def _release(self, dev):
+        usb = self._usb
+        for num in (getattr(self, "comm", None), getattr(self, "data", None)):
+            if num is None:
+                continue
+            try:
+                usb.util.release_interface(dev, num)
+            except Exception:  # noqa: BLE001
+                pass
+        for num in self._detached:
+            try:
+                dev.attach_kernel_driver(num)
+            except Exception:  # noqa: BLE001
+                pass
+        self._detached = []
+        try:
+            usb.util.dispose_resources(dev)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def close(self):
+        if self.dev is not None:
+            self._control(False)
+            self._release(self.dev)
+            self.dev = None
+        self.sock = None
+
+    def __enter__(self):
+        return self.open()
+
+    def __exit__(self, *exc):
+        self.close()
+        return False

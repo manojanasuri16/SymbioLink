@@ -29,12 +29,16 @@ TYPE_REQ = 0
 TYPE_RES = 1
 TYPE_DATA = 2
 TYPE_ERR = 3
+TYPE_CHAN = 4   # port forwarding: seq = channel id, payload = bytes, empty = close
+TYPE_ACK = 5    # port forwarding credit: payload = ASCII decimal byte count
 
 TYPE_NAMES = {
     TYPE_REQ: "req",
     TYPE_RES: "res",
     TYPE_DATA: "data",
     TYPE_ERR: "err",
+    TYPE_CHAN: "chan",
+    TYPE_ACK: "ack",
 }
 
 
@@ -75,8 +79,12 @@ def pack(ftype, seq, payload=b""):
     return HEADER.pack(MAGIC, VERSION, ftype, seq & 0xFFFFFFFF, len(payload), crc) + payload
 
 
+def json_bytes(obj):
+    return json.dumps(obj, separators=(",", ":")).encode("utf-8")
+
+
 def pack_json(ftype, seq, obj):
-    return pack(ftype, seq, json.dumps(obj, separators=(",", ":")).encode("utf-8"))
+    return pack(ftype, seq, json_bytes(obj))
 
 
 def read_exact(sock, n):

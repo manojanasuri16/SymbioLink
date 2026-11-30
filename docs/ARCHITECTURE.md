@@ -73,8 +73,28 @@ starts it again if needed), opens the first free CDC-ACM port (tries `ACM::0`,
 which the phone's modem holds in PC Suite mode, then `ACM::1`, which it uses), and copies bytes both
 ways to the server on `127.0.0.1:47020`. The TCP session opens on the first
 serial bytes and closes when the PC drops DTR/RTS. It logs to
-`E:\symbiolink_usb_log.txt` (else `C:\Data\symbiolink_usb_log.txt`). The server does not parse
-the bytes; it cannot tell the cable from Wi-Fi.
+`E:\symbiolink_usb_log.txt` (else `C:\Data\symbiolink_usb_log.txt`). The relay does not parse
+the bytes. From 0.6 it is started with a per-install token and sends it as
+the first frame of each session (`link.relay`), which is how the server
+trusts the cable without pairing (it cannot see a peer address).
+
+**`phone/server/auth.py`** (0.6) - pairing (SPAKE2 with the code shown on the
+phone), the per-connection HMAC-MD5 challenge, the key store and the MD5
+entropy pool. `linkserver.py` gates every op on it and keeps a second
+connection on probation until it authenticates, so an unpaired device cannot
+kick a working client.
+
+**`phone/server/tunnel.py`** (0.6) - port forwarding: `CHAN`/`ACK` frames,
+channel sockets (callback connect/recv/send on the main thread, never
+`close()`d), reverse listeners on 127.0.0.1, per-channel windows. PC side:
+`src/symbiolink/tunnel.py` (one reader thread demultiplexes RES/ERR, CHAN
+and ACK; the HTTP/HTTPS proxy for `symdb reverse --proxy`).
+
+**Transports (0.6)** - besides TCP and the Linux serial port: `UsbLibTransport`
+(pyusb, the same ACM port through libusb, for Windows/macOS) and
+`BtTransport` (RFCOMM; the phone advertises a SymbioLink service when
+Options > Bluetooth is on). `src/symbiolink/targets.py` lists phones on all
+transports and resolves `-s <phone id>`.
 
 **`phone/platforms/s60v3.py`** - everything version-specific: which PyS60
 modules exist, what a capability's state is, how a screenshot is taken. A
@@ -93,9 +113,97 @@ documentation.
 installed to `\sys\bin` through the SIS.
 
 UIDs: the app is `0xE7A3D601`; the `_symbiolink.pyd` is `0xE7A3D5F7` (moved in
-0.2.0); `symbiolink_usb.exe` is `0xE7A3D5F8` (added in 0.3.0). The app and the pyd both
+0.2.0); `symbiolink_usb.exe` is `0xE7A3D5F8` (added in 0.3.0);
+`symbiolinkd.exe` is `0xE7A3D5FB` (0.6.x, see below). The app and the pyd both
 hold SwEvent. Because the pyd UID changed in 0.2.0, an 0.1.x install must be
 uninstalled before the new package goes on.
+
+## Background server: symbiolinkd (0.6.x)
+
+`phone/native/symbiolinkd/` builds `symbiolinkd.exe` (UID/SID `0xE7A3D5FB`,
+shipped inside the app package `0xE7A3D601`): a native, windowless SL/1
+server so the phone can be controlled when the PyS60 app is not open, the way
+adbd works on Android. It is deliberately small: the ops that need no Python
+are reimplemented in C++, everything else stays in the app.
+
+```
+ boot ──> startup list [e7a3d601].rsc ──> symbiolinkd.exe ──> symbiolink_usb.exe (token)
+ app start ──> s60v3.S60v3Platform() ──> e32.start_exe(symbiolinkd.exe)  (single instance)
+
+           app not running                          app running
+ PC ─ TCP 47020 / USB relay ─> symbiolinkd   PC ─ TCP 47020 / USB relay ─> linkserver.py
+                                             symbiolinkd: idle, watching for the app to exit
+```
+
+**Port hand-over (one port, two servers).** The daemon owns the SL/1 port
+only while no process with the app's SID (`0xE7A3D601`) runs. It checks every
+0.5 s (`TFindProcess "*[e7a3d601]*"`); when the app appears it drops its client
+and closes its listener, and the app (which retries `bind` every ~1.6 s)
+takes the port; when the app exits the daemon listens again and restarts the
+USB relay. Chosen over "app talks to the daemon" and "two ports" because it
+needs no change in the app's connection code, no second port in clients and
+the PC never has to know which server answers: both speak the same SL/1, the
+hello shape is the same, and `caps` says which ops exist (the daemon adds
+`caps.daemon` with its op list, `"daemon": true` in hello and
+`"server_kind": "daemon"` in info; `server` is `symbiolinkd x.y.z`). A client
+that asks the daemon for an app-only op gets `ERR "unknown op ..."` naming
+`symdb daemon app`. The relay needs no change: it connects to
+`127.0.0.1:<port>` and whoever listens answers. A hand-over drops the current
+connection; clients reconnect (`symdb daemon app` and `app.start` of
+SymbioLink reply `reconnect_after`). Symbian may keep a closed listening port
+busy for a while; the daemon sets `KSoReuseAddr`, the app (PyS60) does not,
+so the app can need a few retries before its `bind` succeeds.
+
+**Ops in the daemon:** `hello`, `auth`, `caps`, `info`, `pair.list`,
+`fs.list/read/write/write.end/mkdir/rm` (RFs; `fs.read` streams 32 KB DATA
+frames as the send queue drains, so big files do not sit in RAM),
+`screen.capture`, `screen.frame`, `screen.stream` (+ `.stop`, `.key`; JPEG
+through ICL `CImageEncoder` in its own thread, or `rgb565z` with the same
+band/zlib code and bytes as `_symbiolink.pyd capture_delta`),
+`input.key`/`input.text` (`SimulateRawEvent`/`SimulateKeyEvent`, no End-key
+detour: the daemon has no window End could close), `pkg.install`/
+`pkg.uninstall` (`common/swisilent.cpp`), `app.list`/`app.start`,
+`proc.list`/`proc.kill` (may kill the app; refuses itself and core
+processes), `log.read`/`log.list`, `sys.reboot` (always unsupported),
+`sys.bootstart`, `clip.get`/`clip.set`, and `app.py`, which starts the
+PyS60 app (and with it every other op). Not in the daemon: battery, events,
+SMS, contacts, camera, audio, `py.exec`, `net.ap`, port forwarding,
+Bluetooth, pairing.
+
+**Authentication.** Same files and the same HMAC-MD5 challenge-response as
+`auth.py` (`slauth.cpp`): `symbiolink_id.txt` (phone id + relay token) and
+`symbiolink_keys.txt` in `C:\private\e7a3d601\` (read with AllFiles) or
+`C:\Data\symbiolink\`, re-read on every `auth`, so a PC paired in the app
+works with the daemon at once. `link.relay` with the token trusts USB
+sessions as in the app (the daemon starts the relay with that token). If no
+id file exists yet (the app never ran) the daemon creates it in the app's
+private folder, so both agree on the phone id. Pairing (SPAKE2, 2048-bit
+modular exponentiation) is not reimplemented: `pair.begin` to the daemon
+starts the app and answers "run symdb pair again in ~12 s".
+
+**Self-update.** `pkg.install` of SymbioLink's own package (`e7a3d601`,
+which contains the daemon) is handed to `symbiolink_updater.exe` exactly as
+in the app; the daemon exits after the reply. The updater kills the daemon
+first (it never exits on its own) and starts it again after the app.
+
+**Wi-Fi.** The daemon starts the saved access point
+(`C:\Data\symbiolink_ap.txt`, written by the app) with
+`ECommDbDialogPrefDoNotPrompt` and keeps it up; without a saved one it serves
+USB only. Failed starts back off 1, 2, 4, 8, 16 minutes. It announces itself
+over UDP like the app (`"daemon": 1` added) and logs its IPv4 addresses.
+
+**Switches.** `C:\Data\symbiolinkd_off.txt`: not started / exits within 5 s
+(`symdb daemon off|on`). `C:\Data\symbiolink_boot_off.txt` (op
+`sys.bootstart`): nothing starts at boot. `C:\Data\symbiolink_boot_app.txt`:
+at boot the daemon also starts the full app (`symdb daemon boot-app on`).
+With the daemon in the package the startup list names `symbiolinkd.exe`, not
+the app. Development: `C:\Data\symbiolinkd_dev.txt` holding a port number
+makes the daemon listen there next to a running app (no hand-over, no relay
+start, no announcements).
+
+**Capabilities.** The app's set plus AllFiles (pairing keys in the app's
+private folder, adb-like file access). Self-signed, so Open4All is required,
+as for the app. Log: `E:\symbiolinkd_log.txt` (else `C:\Data\`).
 
 ### Developer override folder
 

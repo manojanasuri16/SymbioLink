@@ -6,7 +6,9 @@ Set SYMCAST_PREVIEW=/path.png to also save a window grab.
 """
 
 import os
+import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -85,6 +87,130 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(client.frames, n, "frames after stop")
         self.assertIsNone(self.phone._stream)
         print("frames received: %d" % n)
+
+
+class FormatTest(unittest.TestCase):
+    """rgb565z by default, JPEG fallback for old phones, keyframes, recording,
+    drag and drop."""
+
+    def start(self, **kw):
+        self.tmp = tempfile.mkdtemp()
+        self.port = free_port()
+        self.phone = FakePhone(self.tmp, self.port, **kw).start()
+        self.addCleanup(self.phone.stop)
+
+    def window(self, **kw):
+        win = MirrorWindow("127.0.0.1", self.port, scale=1, **kw)
+        win.show()
+        self.addCleanup(win.close)
+        return win
+
+    def test_rgb565z_default(self):
+        self.start()
+        win = self.window()
+        self.assertTrue(pump_until(lambda: win.client.frames >= 4), "no frames")
+        self.assertTrue(pump_until(lambda: win.frame_size is not None))
+        self.assertEqual(self.phone.stream_format, "rgb565z")
+        self.assertEqual(win.client.format, "rgb565z")
+        self.assertEqual(win.frame_size, (240, 320))
+        self.assertIsNone(win.last_jpeg)
+        self.assertEqual(win.client.delta_errors, 0)
+        # The framebuffer matches what the phone drew (lossless).
+        fb = win.client.fb
+        self.assertTrue(fb.valid)
+        self.assertEqual(fb.keyframes, 1)
+        # Deltas are much smaller than the full 150 KB screen.
+        self.assertLess(sorted(self.phone.delta_pieces)[len(self.phone.delta_pieces) // 2],
+                        240 * 320 * 2 // 4)
+        win.keyframe()
+        self.assertTrue(pump_until(lambda: fb.keyframes >= 2), "no keyframe after request")
+        self.assertEqual(self.phone.keyframe_requests, 1)
+        d = tempfile.mkdtemp()
+        os.environ["HOME"] = d
+        path = win.screenshot()
+        self.assertTrue(path.endswith(".png"), path)
+
+    def test_jpeg_fallback_old_phone(self):
+        self.start(formats=["jpeg"])
+        win = self.window()
+        self.assertTrue(pump_until(lambda: win.client.frames >= 3), "no frames")
+        self.assertTrue(pump_until(lambda: win.frame_size is not None))
+        self.assertEqual(self.phone.stream_format, "jpeg")
+        self.assertEqual(win.client.format, "jpeg")
+        self.assertIsNotNone(win.last_jpeg)
+
+    def test_lost_sync_requests_keyframe(self):
+        self.start()
+        win = self.window()
+        self.assertTrue(pump_until(lambda: win.client.frames >= 2))
+        win.client.fb.valid = False          # as if a piece had been lost
+        self.assertTrue(pump_until(lambda: win.client.fb.keyframes >= 2), "no resync")
+        self.assertGreaterEqual(win.client.delta_errors, 1)
+        n = win.client.frames
+        self.assertTrue(pump_until(lambda: win.client.frames > n + 2))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+    def test_record_mp4_vfr(self):
+        self.start()
+        out = os.path.join(tempfile.mkdtemp(), "rec.mp4")
+        win = self.window(record=out)
+        self.assertTrue(pump_until(lambda: win.client.frames >= 12), "no frames")
+        client = win.client
+        win.close()
+        n = win.recorder.count
+        self.assertGreaterEqual(n, 10)
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries",
+             "frame=pts_time", "-of", "csv=p=0", out], capture_output=True, text=True)
+        times = [float(t.strip(",")) for t in probe.stdout.split() if t.strip(",")]
+        self.assertEqual(len(times), n)
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        # ~15 fps from the fake phone: real gaps, not a fixed 25/30 fps grid
+        self.assertTrue(all(g > 0 for g in gaps), gaps)
+        self.assertGreater(times[-1], 0.3)
+        self.assertGreaterEqual(client.frames, n)
+
+    def test_record_without_ffmpeg(self):
+        from symbiolink import mirror
+        self.start()
+        out = os.path.join(tempfile.mkdtemp(), "rec.mp4")
+        real = mirror.shutil.which
+        mirror.shutil.which = lambda name: None
+        try:
+            win = self.window(record=out)
+        finally:
+            mirror.shutil.which = real
+        self.assertTrue(pump_until(lambda: win.client.frames >= 3))
+        win.close()
+        frames = os.path.splitext(out)[0] + "_frames"
+        names = sorted(os.listdir(frames))
+        self.assertIn("timestamps.txt", names)
+        self.assertIn("000001.jpg", names)
+
+    def test_drop_push_and_install(self):
+        self.start()
+        win = self.window()
+        self.assertTrue(pump_until(lambda: win.client.frames >= 2))
+        src = tempfile.mkdtemp()
+        doc = os.path.join(src, "notes.txt")
+        with open(doc, "wb") as fh:
+            fh.write(b"x" * 70000)
+        sis = os.path.join(src, "app.sis")
+        with open(sis, "wb") as fh:
+            fh.write(bytes.fromhex("7a1a2010") + b"\0" * 4 + bytes.fromhex("44d5a3e7") + b"\0" * 100)
+        msgs = []
+        win.drops.message.connect(lambda t, ms: msgs.append(t))
+        win.drops.handle([doc, sis])
+        self.assertTrue(pump_until(lambda: any("installed" in m or "failed" in m
+                                                for m in msgs), 20), msgs)
+        self.assertTrue(any("pushed to E:" in m for m in msgs), msgs)
+        with open(os.path.join(self.tmp, "notes.txt"), "rb") as fh:
+            self.assertEqual(len(fh.read()), 70000)
+        self.assertIn("e7a3d544", self.phone.installed)
+        self.assertEqual(self.phone.install_log[-1][0], "e7a3d544")
+        # the stream kept going through it
+        n = win.client.frames
+        self.assertTrue(pump_until(lambda: win.client.frames > n))
 
 
 if __name__ == "__main__":

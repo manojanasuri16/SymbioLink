@@ -12,6 +12,11 @@
 //  - TCP drop: socket closed, reconnected on the next serial bytes
 //  - serial error (cable out, mode change): port closed, reopened every 2 s
 //  - single instance via a global mutex
+//  - session token (0.6.0): SymbioLink starts the relay with a per-install
+//    token on the command line; the first frame of every TCP session is
+//    REQ {"op":"link.relay","args":{"token":...}} (seq 0, no reply), which
+//    tells the server this session came over the cable (trusted, no
+//    pairing). Without a token (older app) nothing extra is sent.
 //  - log: E:\symbiolink_usb_log.txt, else C:\Data\symbiolink_usb_log.txt
 //
 // UID3 0xE7A3D5F8 (UIDS.md).
@@ -31,6 +36,7 @@ _LIT(KLog2, "C:\\Data\\symbiolink_usb_log.txt");
 _LIT8(KVersion, "symbiolink_usb 0.5.8");
 
 static RFs* gFs = NULL;
+static TBuf8<64> gToken;        // hex, from the command line; empty = none
 const TInt KDefaultPort = 47020;
 // The app's TCP port: 47020 unless the user set another in SymbioLink
 // (Options > Port), which writes it to this file.
@@ -99,6 +105,42 @@ static void Log(TRefByValue<const TDesC8> aFmt, ...)
     }
     if (AppendTo(KLog2, line) == KErrNone)
         gLogChoice = 1;
+}
+
+// ---------------------------------------------------- SL/1 relay preamble
+static TUint32 Crc32(const TDesC8& aData)
+{
+    TUint32 crc = 0xFFFFFFFFu;
+    for (TInt i = 0; i < aData.Length(); i++) {
+        crc ^= aData[i];
+        for (TInt k = 0; k < 8; k++)
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+static void PutU32(TDes8& aBuf, TUint32 aValue)
+{
+    aBuf.Append((TUint8)((aValue >> 24) & 0xFF));
+    aBuf.Append((TUint8)((aValue >> 16) & 0xFF));
+    aBuf.Append((TUint8)((aValue >> 8) & 0xFF));
+    aBuf.Append((TUint8)(aValue & 0xFF));
+}
+
+static void ReadToken()
+{
+    TInt len = User::CommandLineLength();
+    if (len <= 0 || len > 64)
+        return;
+    TBuf<64> cmd;
+    User::CommandLine(cmd);
+    cmd.Trim();
+    for (TInt i = 0; i < cmd.Length(); i++) {
+        TChar c = cmd[i];
+        if (!c.IsHexDigit())
+            return;
+    }
+    gToken.Copy(cmd);
 }
 
 class CRelay;
@@ -173,6 +215,7 @@ private:
     void CloseSerial();
     TBool OpenSocket();
     void CloseSocket();
+    void SendRelayHello();
 
     RCommServ iCommServ;
     RComm iPort;
@@ -422,6 +465,33 @@ void CRelay::CloseSocket()
     iSockBytes = 0;
 }
 
+// First frame of the TCP session, before any byte from the PC: proves to
+// the server that this session is the cable (see the header comment).
+void CRelay::SendRelayHello()
+{
+    if (gToken.Length() == 0 || !iSockOpen)
+        return;
+    TBuf8<128> json;
+    json.Copy(_L8("{\"op\":\"link.relay\",\"args\":{\"token\":\""));
+    json.Append(gToken);
+    json.Append(_L8("\"}}"));
+    TBuf8<160> frame;
+    frame.Append('S');
+    frame.Append('L');
+    frame.Append((TUint8)1);    // SL/1
+    frame.Append((TUint8)0);    // REQ
+    PutU32(frame, 0);           // seq 0
+    PutU32(frame, (TUint32)json.Length());
+    PutU32(frame, Crc32(json));
+    frame.Append(json);
+    TRequestStatus st;
+    iSock.Write(frame, st);
+    User::WaitForRequest(st);
+    Log(_L8("relay token sent err=%d"), st.Int());
+    if (st.Int() != KErrNone)
+        CloseSocket();
+}
+
 void CRelay::OnSerial(TInt aErr, const TDesC8& aData)
 {
     if (aErr != KErrNone) {
@@ -435,6 +505,7 @@ void CRelay::OnSerial(TInt aErr, const TDesC8& aData)
         if (!iSockOpen) {
             Log(_L8("serial data (%d bytes), connecting to server"), aData.Length());
             if (OpenSocket()) {
+                SendRelayHello();
                 iSockReader->Start(&iSock);
             } else {
                 Log(_L8("server not reachable, dropped %d bytes"), aData.Length());
@@ -529,7 +600,8 @@ static void MainL()
     User::LeaveIfError(err);
     CleanupClosePushL(mutex);
 
-    Log(_L8("%S starting"), &KVersion);
+    ReadToken();
+    Log(_L8("%S starting (session token: %d hex digits)"), &KVersion, gToken.Length());
     CActiveScheduler* sched = new (ELeave) CActiveScheduler;
     CleanupStack::PushL(sched);
     CActiveScheduler::Install(sched);

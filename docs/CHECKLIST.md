@@ -164,9 +164,25 @@ client) and the install aborted. The app also did not exit by itself within
 
 Phases 2 and 3 are done for the N79 (keys and stream); touch is blocked.
 
+## 0.6 link layer (pairing, forwarding, Bluetooth, several phones, libusb)
+
+| Item | How it was checked | State |
+|---|---|---|
+| SPAKE2 pairing + HMAC-MD5 auth, phone code (Python 2.2) vs PC code | fixed vectors in `tests/test_phone_link.py` (py2.7) and `tests/test_link.py` (py3) give the same keys and MACs; RFC 2104 HMAC-MD5 vectors | offline ok |
+| Auth gate, old-client refusal, probation, relay token, forget all | `tests/test_phone_link.py` drives the real `linkserver.py` with fake PyS60 sockets | offline ok |
+| `symdb pair` / `unpair` / `paired`, wrong code, wrong key, fake phone | `tests/test_link.py` against `tests/fake_link.py` | offline ok |
+| `chan.*` + CHAN/ACK on the phone: open, data, ACK, window pause/resume, reverse accept, refuse after disconnect | `tests/test_phone_link.py` | offline ok |
+| `symdb forward` / `reverse` / `--proxy` (HTTP + CONNECT), 300 KB through the window | `tests/test_link.py` against the fake phone | offline ok |
+| `symbiolink_usb.exe` sends `link.relay` with the token | builds (GCCE, FP2 SDK); CRC32 routine checked against zlib | **not run on a phone** (needs a SIS rebuild) |
+| Pairing on the phone: code on screen + global note, pow() speed of 2048-bit SPAKE2 on PyS60 | - | **pending hardware** |
+| Forward/reverse/proxy on the phone (callback connect, 127.0.0.1 bind, 4-channel limit) | - | **pending hardware** |
+| Bluetooth RFCOMM server + `symdb -s bt:MAC` | - | **pending hardware** (N79 and N82 are known to BlueZ on the dev PC) |
+| `symdb devices` / `-s <phone id>` | fake phone | offline ok |
+| `UsbLibTransport` (pyusb): interface choice, DTR/RTS, bulk I/O | `tests/test_link.py` with a fake pyusb (N82 interface layout 10-13) | offline ok; **untested on hardware, Windows and macOS** |
+
 ## Known limitations
 
-- One client at a time; no authentication; no TLS. Local networks and the USB cable only.
+- One client at a time. From 0.6 only paired PCs (and the USB relay) are obeyed; the session is not encrypted. Local networks and the USB cable only.
 - The phone cannot report who connected, so discovery runs phone → PC.
 - Stream capped at about 10 fps by the phone's JPEG encode.
 - Keypad autolock blocks injected keys until the phone is unlocked (LSK then `*`).

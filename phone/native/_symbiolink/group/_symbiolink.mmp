@@ -35,10 +35,14 @@ SOURCE        swisilent.cpp
 // python222.lib is PyS60 1.4.5 (Python 2.2); the rest are the WS session,
 // bitmap server and HAL APIs.
 LIBRARY       python222.lib euser.lib ws32.lib fbscli.lib hal.lib
+// ezlib: zlib 1.1.3 (deflate for the rgb565z delta stream)
+LIBRARY       ezlib.lib
 // apgrfx/apparc: app list and launch. swinstcli.dll (silent install) is
 // loaded at run time by ordinal, not linked, so the .pyd still loads on a
 // firmware without RSWInstSilentLauncher (see DoSwi in the source).
 LIBRARY       apgrfx.lib apparc.lib
+// clipboard: CClipboard (bafl), CPlainText (etext), the store (estor), RFs
+LIBRARY       bafl.lib etext.lib estor.lib efsrv.lib
 
 // the export list (init_symbiolink at ordinal 1) is ..\eabi\_symbiolink.def
 NOSTRICTDEF

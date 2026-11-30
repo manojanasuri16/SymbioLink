@@ -60,6 +60,17 @@ class S60v3Platform(object):
             self.native = _symbiolink
         except Exception, e:
             self.native_error = str(e)
+        self.start_daemon()
+
+    def start_daemon(self):
+        """Start symbiolinkd.exe, the background server (single instance:
+        harmless when it already runs). It waits while this app runs and
+        takes the port over when the app exits (docs/ARCHITECTURE.md)."""
+        try:
+            import e32
+            e32.start_exe(u'symbiolinkd.exe', u'')
+        except Exception, e:
+            self.log('symbiolinkd not started: %s' % str(e))
 
     # --------------------------------------------------------------- identity
     def info(self):
@@ -118,9 +129,16 @@ class S60v3Platform(object):
             return 'native'
         return 'pys60'
 
+    def screen_formats(self):
+        """Stream formats this phone can produce, best first."""
+        if self.native is not None and hasattr(self.native, 'capture_delta'):
+            return ['rgb565z', 'jpeg']
+        return ['jpeg']
+
     def screen_capability(self):
         if self.native is not None:
-            return {'state': 'ok', 'detail': 'CWsScreenDevice via _symbiolink.pyd'}
+            return {'state': 'ok', 'detail': 'CWsScreenDevice via _symbiolink.pyd',
+                    'formats': self.screen_formats()}
         try:
             import graphics
             image = graphics.screenshot()
@@ -171,6 +189,23 @@ class S60v3Platform(object):
         finally:
             fh.close()
         return data, width, height
+
+    def screen_delta(self, full, level=1):
+        """rgb565z stream: list of DATA payloads for the changed part of the
+        screen since the last call ([] = unchanged). full=1 forces a keyframe."""
+        t0 = time.clock()
+        res = self.native.capture_delta(full and 1 or 0, level)
+        self.last_capture_s = time.clock() - t0
+        if type(res) is type(0):
+            raise Unsupported('capture_delta failed rc=%d' % res)
+        return res
+
+    def delta_free(self):
+        try:
+            if self.native is not None and hasattr(self.native, 'delta_free'):
+                self.native.delta_free()
+        except:
+            pass
 
     # ------------------------------------------------------------------ input
     def input_capability(self):
@@ -270,6 +305,18 @@ class S60v3Platform(object):
 
     def kill_proc(self, fullname):
         return self._need('kill_proc', 'PowerMgmt')(unicode(fullname))
+
+    def clip_get(self):
+        """The clipboard's plain text (unicode, u'' when empty)."""
+        res = self._need('clip_get')()
+        if type(res) is type(0):
+            raise Unsupported('clipboard read failed rc=%d' % res)
+        return res
+
+    def clip_set(self, text):
+        rc = self._need('clip_set')(unicode(text))
+        if rc != 0:
+            raise Unsupported('clipboard write failed rc=%d' % rc)
 
     def start_updater(self, path, drive, uidhex):
         """Starts symbiolink_updater.exe (raises when it is not installed)."""

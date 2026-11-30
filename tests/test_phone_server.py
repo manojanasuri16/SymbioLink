@@ -318,6 +318,27 @@ class HandlersTest(unittest.TestCase):
         self.assertEqual(result['quality'], handlers.DEFAULT_QUALITY)
         self.assertEqual(data, None)
 
+    def test_screen_stream_format(self):
+        # no screen_formats on the platform (old .pyd): always jpeg
+        result, _ = self.h.dispatch('screen.stream', {'format': 'rgb565z'})
+        self.assertEqual(result['format'], 'jpeg')
+        self.assertEqual(result['mime'], 'image/jpeg')
+        self.h.platform.screen_formats = lambda: ['rgb565z', 'jpeg']
+        result, _ = self.h.dispatch('screen.stream', {'format': 'rgb565z'})
+        self.assertEqual(result['format'], 'rgb565z')
+        result, _ = self.h.dispatch('screen.stream', {})
+        self.assertEqual(result['format'], 'jpeg')
+        result, _ = self.h.dispatch('screen.stream', {'format': 'h264'})
+        self.assertEqual(result['format'], 'jpeg')
+        calls = []
+        self.h.platform.screen_delta = lambda full: calls.append(full) or ['Z...']
+        self.assertEqual(self.h.encode_delta(1), ['Z...'])
+        self.assertEqual(calls, [1])
+        freed = []
+        self.h.platform.delta_free = lambda: freed.append(1)
+        self.h.stream_stopped()
+        self.assertEqual(freed, [1])
+
     def test_input_key(self):
         self.h.platform.keys = []
         result, _ = self.h.dispatch('input.key', {'key': 'Select'})

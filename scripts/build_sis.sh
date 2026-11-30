@@ -59,6 +59,10 @@ mkdir -p "$ROOT/build/app"
 cp "$ROOT"/phone/server/*.py "$ROOT/build/app/"
 cp "$ROOT"/phone/platforms/s60v3.py "$ROOT/build/app/"
 cp "$ROOT"/phone/devices/n79.py "$ROOT/build/app/"
+# Crash-capture helper for any PyS60 app: \resource\ is on every PyS60
+# app's import path (see phone/lib/symbiolink_crash.py).
+mkdir -p "$ROOT/build/app/extras/resource"
+cp "$ROOT"/phone/lib/symbiolink_crash.py "$ROOT/build/app/extras/resource/"
 
 if [ -f "$CHECKER" ]; then
     echo "checking Python 2.2 syntax"
@@ -68,7 +72,7 @@ else
 fi
 
 # Native helper: only the installer may write \sys\bin, so it goes in the SIS.
-EXTRAS=""
+EXTRAS="--extrasdir=extras"   # always: resource/symbiolink_crash.py
 if [ -f "$ROOT/phone/native/out/_symbiolink.pyd" ]; then
     mkdir -p "$ROOT/build/app/extras/sys/bin"
     cp "$ROOT/phone/native/out/_symbiolink.pyd" "$ROOT/build/app/extras/sys/bin/"
@@ -85,6 +89,18 @@ if [ -f "$ROOT/phone/native/out/symbiolink_usb.exe" ]; then
     echo "including symbiolink_usb.exe (USB cable relay, UID 0xE7A3D5F8)"
 else
     echo "note: no symbiolink_usb.exe (run scripts/build_native.sh); no USB cable transport"
+fi
+
+# Background server (UID 0xE7A3D5FB): core ops in C++ while the app is closed.
+# Part of the app package; the startup list below starts it at boot.
+BOOT_EXE="\\sys\\bin\\SymbioLink_0x$(echo $UID_APP | sed 's/^0x//' | tr 'A-F' 'a-f').exe"
+if [ -f "$ROOT/phone/native/out/symbiolinkd.exe" ]; then
+    mkdir -p "$ROOT/build/app/extras/sys/bin"
+    cp "$ROOT/phone/native/out/symbiolinkd.exe" "$ROOT/build/app/extras/sys/bin/"
+    BOOT_EXE="\\sys\\bin\\symbiolinkd.exe"
+    echo "including symbiolinkd.exe (background server, UID 0xE7A3D5FB, started at boot)"
+else
+    echo "note: no symbiolinkd.exe (run scripts/build_native.sh); the app starts at boot instead"
 fi
 
 # Any drive: symbiolink_rscfix.exe (UID 0xE7A3D5FA), run once by the installer,
@@ -109,9 +125,11 @@ fi
 # reliable when SymbioLink is installed to C: (symdb install --drive C).
 # The app checks C:\Data\symbiolink_boot_off.txt and exits at boot when it
 # exists (menu "Start at boot on/off", op sys.bootstart).
-EXE_NAME="SymbioLink_0x$(echo $UID_APP | sed 's/^0x//' | tr 'A-F' 'a-f').exe"
+# With symbiolinkd.exe in the package the startup list names it instead of
+# the app (it starts the app at boot only when C:\Data\symbiolink_boot_app.txt
+# exists).
 mkdir -p "$ROOT/build/app/extras/private/101f875a/import"
-"$PY2" "$HERE/make_startup_rsc.py" "$ENSYMBLE" "\\sys\\bin\\$EXE_NAME" \
+"$PY2" "$HERE/make_startup_rsc.py" "$ENSYMBLE" "$BOOT_EXE" \
     "$ROOT/build/app/extras/private/101f875a/import/[$(echo $UID_APP | sed 's/^0x//' | tr 'A-F' 'a-f')].rsc"
 EXTRAS="--extrasdir=extras"
 
@@ -152,7 +170,7 @@ fi
 # would have to replace the updater while it runs. The installer skips an
 # embedded package whose version is already installed, so bump
 # UPDATER_VERSION only when the updater itself changes.
-UPDATER_VERSION=0.5.3
+UPDATER_VERSION=0.6.0
 UPDATER_SIS="$ROOT/src/symbiolink/data/SymbioLink-updater.sis"
 UPDATER_EXE="$ROOT/phone/native/out/symbiolink_updater.exe"
 EMBED="$RUNTIME"

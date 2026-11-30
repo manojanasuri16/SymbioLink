@@ -9,16 +9,18 @@ it, so a slow GUI drops stale frames instead of queueing them.
 import datetime
 import json
 import os
+import sys
 import queue
 import shutil
 import socket
+import struct
 import subprocess
 import threading
 import time
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-from . import proto
+from . import framebuf, proto
 from .device import connect
 
 KEY_NAMES = ["up", "down", "left", "right", "select", "lsk", "rsk", "call", "end",
@@ -53,59 +55,225 @@ Backspace / Del &nbsp; clear<br>
 Ctrl+T &nbsp; type text<br>
 Ctrl+S &nbsp; screenshot<br>
 Ctrl+R &nbsp; reconnect<br>
+Ctrl+K &nbsp; full frame (keyframe)<br>
+Drop a file &nbsp; .sis/.sisx installs, others go to E:\\<br>
 H or ? &nbsp; toggle this help"""
 
 
-class Recorder:
-    """MJPEG AVI via ffmpeg when available, else a directory of JPEGs."""
+def _ebml(eid, payload):
+    """One EBML element with an 8-byte size."""
+    return eid + struct.pack(">Q", 0x0100000000000000 | len(payload)) + payload
 
-    def __init__(self, path, fps=10):
+
+def _uint(value):
+    return struct.pack(">Q", value)
+
+
+def mkv_header(w, h):
+    """EBML header + Segment (unknown size) + Info (1 ms ticks) + one MJPEG track."""
+    head = _ebml(b"\x1a\x45\xdf\xa3",
+                 _ebml(b"\x42\x86", b"\x01") + _ebml(b"\x42\xf7", b"\x01") +
+                 _ebml(b"\x42\xf2", b"\x04") + _ebml(b"\x42\xf3", b"\x08") +
+                 _ebml(b"\x42\x82", b"matroska") + _ebml(b"\x42\x87", b"\x04") +
+                 _ebml(b"\x42\x85", b"\x02"))
+    info = _ebml(b"\x15\x49\xa9\x66",
+                 _ebml(b"\x2a\xd7\xb1", _uint(1000000)) +
+                 _ebml(b"\x4d\x80", b"symcast") + _ebml(b"\x57\x41", b"symcast"))
+    video = _ebml(b"\xe0", _ebml(b"\xb0", _uint(w)) + _ebml(b"\xba", _uint(h)))
+    track = _ebml(b"\xae", _ebml(b"\xd7", b"\x01") + _ebml(b"\x73\xc5", b"\x01") +
+                  _ebml(b"\x83", b"\x01") + _ebml(b"\x86", b"V_MJPEG") +
+                  _ebml(b"\x9c", b"\x00") + video)
+    tracks = _ebml(b"\x16\x54\xae\x6b", track)
+    segment = b"\x18\x53\x80\x67" + b"\x01\xff\xff\xff\xff\xff\xff\xff"
+    return head + segment + info + tracks
+
+
+def mkv_cluster(ms, frame):
+    """A Cluster at ms holding one keyframe SimpleBlock of track 1."""
+    block = b"\x81" + struct.pack(">hB", 0, 0x80) + frame
+    return _ebml(b"\x1f\x43\xb6\x75", _ebml(b"\xe7", _uint(ms)) + _ebml(b"\xa3", block))
+
+
+def qimage_jpeg(img, quality):
+    buf = QtCore.QBuffer()
+    buf.open(QtCore.QIODevice.WriteOnly)
+    img.save(buf, "JPG", quality)
+    return bytes(buf.data())
+
+
+def fit_image(img, w, h):
+    """img scaled into w x h, letterboxed (a stream whose size changed)."""
+    img = img.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    canvas = QtGui.QImage(w, h, QtGui.QImage.Format_RGB888)
+    canvas.fill(0)
+    p = QtGui.QPainter(canvas)
+    p.drawImage((w - img.width()) // 2, (h - img.height()) // 2, img)
+    p.end()
+    return canvas
+
+
+class Recorder:
+    """Screen recording with real frame times.
+
+    With ffmpeg: every frame is written as one cluster of a small Matroska
+    stream (MJPEG: the phone's own JPEG, or the rgb565z frame encoded at
+    quality 92) carrying the time the frame arrived, in ms, and piped to
+    ffmpeg, which writes a variable-frame-rate H.264 MP4 (or whatever the file
+    name says) with those exact times. Frames go through a queue and a writer
+    thread, so a slow encoder never stalls the mirror. Without ffmpeg: a
+    directory of JPEGs plus timestamps.txt (seconds since the first frame).
+    """
+
+    def __init__(self, path, log=None):
         self.path = path
-        self.proc = None
+        self.log = log or (lambda msg: print("symcast: " + msg, file=sys.stderr))
         self.count = 0
-        if shutil.which("ffmpeg"):
-            self.proc = subprocess.Popen(
-                ["ffmpeg", "-loglevel", "error", "-y", "-f", "mjpeg", "-r", str(fps),
-                 "-i", "-", "-c:v", "copy", path],
-                stdin=subprocess.PIPE)
-        else:
+        self.dropped = 0
+        self.size = None
+        self.proc = None
+        self.dir = None
+        self.t0 = None
+        self.ffmpeg = shutil.which("ffmpeg")
+        self.q = queue.Queue(maxsize=120)
+        if not self.ffmpeg:
             self.dir = os.path.splitext(path)[0] + "_frames"
             os.makedirs(self.dir, exist_ok=True)
+            self.log("ffmpeg not found: recording JPEG frames to %s/ (with timestamps.txt) "
+                     "instead of %s; install ffmpeg for a real video" % (self.dir, path))
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
 
-    def add(self, jpeg):
-        self.count += 1
-        if self.proc:
-            try:
-                self.proc.stdin.write(jpeg)
-            except OSError:
-                pass
-        else:
-            with open(os.path.join(self.dir, "%06d.jpg" % self.count), "wb") as fh:
-                fh.write(jpeg)
+    def mode(self):
+        return "ffmpeg" if self.ffmpeg else "jpeg"
+
+    def add(self, frame, t=None):
+        """frame: ("jpeg", bytes) or ("rgb565", w, h, bytes). Thread-safe."""
+        try:
+            self.q.put_nowait((t if t is not None else time.time(), frame))
+        except queue.Full:
+            self.dropped += 1
 
     def close(self):
+        if self.thread is None:
+            return
+        self.q.put(None)
+        self.thread.join(timeout=30)
+        self.thread = None
         if self.proc:
             try:
                 self.proc.stdin.close()
-                self.proc.wait(timeout=10)
-            except (OSError, subprocess.TimeoutExpired):
+            except OSError:
+                pass
+            try:
+                self.proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
                 self.proc.kill()
             self.proc = None
+        where = self.path if self.ffmpeg else self.dir
+        if self.count:
+            self.log("recorded %d frames to %s%s" % (
+                self.count, where, (" (%d dropped)" % self.dropped) if self.dropped else ""))
+
+    # ------------------------------------------------------------- internals
+    @staticmethod
+    def to_qimage(frame):
+        if frame[0] == "jpeg":
+            return QtGui.QImage.fromData(frame[1], "JPG")
+        _, w, h, data = frame
+        return QtGui.QImage(data, w, h, w * 2, QtGui.QImage.Format_RGB16).copy()
+
+    def _codec_args(self):
+        enc = ""
+        try:
+            enc = subprocess.run([self.ffmpeg, "-hide_banner", "-encoders"],
+                                 capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if " libx264 " in enc:
+            return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"]
+        return ["-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p"]
+
+    def _vfr_args(self):
+        """-fps_mode is ffmpeg 5.1+; older builds only know -vsync."""
+        try:
+            out = subprocess.run([self.ffmpeg, "-hide_banner", "-h", "full"],
+                                 capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            out = ""
+        return ["-fps_mode", "vfr"] if "-fps_mode" in out else ["-vsync", "vfr"]
+
+    def _start_ffmpeg(self, w, h):
+        cmd = [self.ffmpeg, "-loglevel", "error", "-y", "-f", "matroska", "-i", "-",
+               "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"] + self._vfr_args() + self._codec_args()
+        if self.path.lower().endswith((".mp4", ".mov", ".m4v")):
+            cmd += ["-video_track_timescale", "1000", "-movflags", "+faststart"]
+        cmd.append(self.path)
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        self.proc.stdin.write(mkv_header(w, h))
+
+    def _run(self):
+        while True:
+            item = self.q.get()
+            if item is None:
+                return
+            t, frame = item
+            try:
+                img = self.to_qimage(frame)
+                if img.isNull():
+                    continue
+                if self.t0 is None:
+                    self.t0 = t
+                if self.dir is not None:
+                    name = "%06d.jpg" % (self.count + 1)
+                    img.save(os.path.join(self.dir, name), "JPG", 90)
+                    with open(os.path.join(self.dir, "timestamps.txt"), "a") as fh:
+                        fh.write("%s %.3f\n" % (name, t - self.t0))
+                    self.count += 1
+                    continue
+                if self.size is None:
+                    self.size = (img.width(), img.height())
+                    self._start_ffmpeg(*self.size)
+                w, h = self.size
+                if frame[0] == "jpeg" and (img.width(), img.height()) == (w, h):
+                    jpeg = frame[1]
+                else:
+                    if (img.width(), img.height()) != (w, h):
+                        img = fit_image(img, w, h)
+                    jpeg = qimage_jpeg(img, 92)
+                self.proc.stdin.write(mkv_cluster(int(round((t - self.t0) * 1000)), jpeg))
+                self.proc.stdin.flush()
+                self.count += 1
+            except (OSError, ValueError) as exc:
+                self.log("recording stopped: %s" % exc)
+                self.proc = None if self.proc is None or self.proc.poll() is not None else self.proc
+                return
 
 
 class MirrorClient(QtCore.QObject):
-    """Connection + stream. Thread-safe public methods; results via signals."""
+    """Connection + stream. Thread-safe public methods; results via signals.
+
+    The stream asks for format rgb565z (changed bands only, see framebuf.py)
+    and falls back to JPEG when the phone replies with another format (an
+    old server says nothing, which means JPEG). The reader thread keeps the
+    framebuffer, so every delta is applied even when the GUI drops frames;
+    the GUI pulls only the newest complete frame.
+    """
 
     frameReady = QtCore.pyqtSignal()          # pull with take_frame()
     stateChanged = QtCore.pyqtSignal(str)     # connecting/streaming/disconnected/...
     capsReady = QtCore.pyqtSignal(dict)
     reply = QtCore.pyqtSignal(str, object)    # op, result dict or error string
     streamEnded = QtCore.pyqtSignal(str)
+    formatChanged = QtCore.pyqtSignal(str)    # stream format the phone chose
 
-    def __init__(self, host, port, quality=50, recorder=None):
+    def __init__(self, host, port, quality=50, recorder=None, fmt="rgb565z"):
         super().__init__()
         self.host, self.port, self.quality = host, port, quality
         self.recorder = recorder
+        self.want_format = fmt or "jpeg"
+        self.format = None
+        self.fb = framebuf.FrameBuffer()
+        self._key_asked = False
         self._lock = threading.Lock()
         self._latest = None
         self._signalled = False
@@ -113,8 +281,10 @@ class MirrorClient(QtCore.QObject):
         self._sendq = None
         self._stream_seq = None
         self._pending = {}       # seq -> op
+        self._waiters = {}       # seq -> [Event, frame] for call()
         self._gen = 0
         self.frames = 0
+        self.delta_errors = 0
         self.stopped = threading.Event()
 
     def where(self):
@@ -151,6 +321,7 @@ class MirrorClient(QtCore.QObject):
         except (OSError, AttributeError):
             pass
         dev.close()
+        self._fail_waiters("disconnected")
 
     def send_key(self, name, action="press"):
         self._submit("input.key", {"key": name, "action": action})
@@ -158,12 +329,54 @@ class MirrorClient(QtCore.QObject):
     def send_text(self, text):
         self._submit("input.text", {"text": text[:256]})
 
+    def request_keyframe(self):
+        """Ask the phone for a full frame (rgb565z); harmless otherwise."""
+        self._submit("screen.stream.key", {})
+
     def take_frame(self):
+        """The newest frame: ("jpeg", bytes) or ("rgb565", w, h, bytes), or None."""
         with self._lock:
-            jpeg, self._latest, self._signalled = self._latest, None, False
-        return jpeg
+            frame, self._latest, self._signalled = self._latest, None, False
+        return frame
+
+    def call(self, op, args=None, timeout=30.0):
+        """Request/response on the mirror connection, from any thread except
+        the reader. Returns the RES dict; raises RemoteError on ERR."""
+        from .device import RemoteError
+        dev = self._dev
+        if dev is None:
+            raise OSError("not connected")
+        waiter = [threading.Event(), None]
+        with self._lock:
+            seq = (dev.seq + 1) & 0xFFFFFFFF
+            self._waiters[seq] = waiter
+            dev._send_json(proto.TYPE_REQ, {"op": op, "args": args or {}})
+        if not waiter[0].wait(timeout):
+            with self._lock:
+                self._waiters.pop(seq, None)
+            raise OSError("%s: no answer in %d s" % (op, timeout))
+        fr = waiter[1]
+        if isinstance(fr, str):
+            raise OSError(fr)
+        if fr.ftype == proto.TYPE_ERR:
+            raise RemoteError(fr.json.get("error", "remote error"))
+        return fr.json
+
+    def send_data(self, blob):
+        dev = self._dev
+        if dev is None:
+            raise OSError("not connected")
+        with self._lock:
+            dev._send(proto.TYPE_DATA, blob)
 
     # ----------------------------------------------------------- internals
+    def _fail_waiters(self, why):
+        with self._lock:
+            waiters, self._waiters = self._waiters, {}
+        for w in waiters.values():
+            w[1] = why
+            w[0].set()
+
     def _submit(self, op, args):
         q = self._sendq
         if q is not None:
@@ -183,6 +396,17 @@ class MirrorClient(QtCore.QObject):
                 except OSError:
                     return
 
+    def _stream_args(self):
+        return {"quality": self.quality, "interval_ms": 0, "max_frames": 0,
+                "format": self.want_format}
+
+    def _start_stream(self, dev):
+        with self._lock:
+            self.fb = framebuf.FrameBuffer()
+            self._key_asked = False
+            dev._send_json(proto.TYPE_REQ, {"op": "screen.stream", "args": self._stream_args()})
+            self._stream_seq = dev.seq
+
     def _run(self, gen):
         self.stateChanged.emit("connecting to %s" % self.where())
         try:
@@ -190,14 +414,15 @@ class MirrorClient(QtCore.QObject):
             caps = dev.caps()
         except Exception as exc:  # noqa: BLE001
             if gen == self._gen:
+                from symbiolink.auth import AuthError
+                if isinstance(exc, AuthError):
+                    exc = "%s (run: symdb pair)" % exc
                 self.stateChanged.emit("disconnected: %s" % exc)
             return
         self.capsReady.emit(caps)
         with self._lock:
             self._pending = {}
-            dev._send_json(proto.TYPE_REQ, {"op": "screen.stream", "args": {
-                "quality": self.quality, "interval_ms": 0, "max_frames": 0}})
-            self._stream_seq = dev.seq
+        self._start_stream(dev)
         dev.transport.sock.settimeout(None)
         q = queue.Queue()
         self._dev, self._sendq = dev, q
@@ -210,7 +435,7 @@ class MirrorClient(QtCore.QObject):
                 fr = proto.read_frame(dev.transport)
                 if fr.seq == self._stream_seq:
                     if fr.ftype == proto.TYPE_DATA:
-                        self._on_jpeg(fr.payload)
+                        self._on_data(fr.payload)
                     elif fr.ftype == proto.TYPE_ERR:
                         reason = fr.json.get("error", "stream error")
                         now = time.time()
@@ -218,10 +443,7 @@ class MirrorClient(QtCore.QObject):
                         if len(restarts) <= 5:
                             # Restart the stream on the same connection.
                             self.stateChanged.emit("stream restarted after: %s" % reason)
-                            with self._lock:
-                                dev._send_json(proto.TYPE_REQ, {"op": "screen.stream", "args": {
-                                    "quality": self.quality, "interval_ms": 0, "max_frames": 0}})
-                                self._stream_seq = dev.seq
+                            self._start_stream(dev)
                             continue
                         self.streamEnded.emit(reason)
                         break
@@ -229,14 +451,25 @@ class MirrorClient(QtCore.QObject):
                         reason = "stream ended (%s frames)" % fr.json.get("frames")
                         self.streamEnded.emit(reason)
                         break
+                    elif fr.ftype == proto.TYPE_RES and "quality" in fr.json:
+                        # the stream reply: which format the phone picked
+                        self.format = fr.json.get("format") or "jpeg"
+                        self.formatChanged.emit(self.format)
                     continue
                 with self._lock:
-                    op = self._pending.pop(fr.seq, "?")
+                    waiter = self._waiters.pop(fr.seq, None)
+                    op = self._pending.pop(fr.seq, "?") if waiter is None else None
+                if waiter is not None:
+                    waiter[1] = fr
+                    waiter[0].set()
+                    continue
                 payload = fr.json if fr.ftype in (proto.TYPE_RES, proto.TYPE_ERR) else {}
                 if op == "screen.stream.stop":
                     reason = "stopped (%s frames)" % payload.get("frames")
                     self.stopped.set()
                     break
+                if op == "screen.stream.key":
+                    continue
                 if fr.ftype == proto.TYPE_ERR:
                     self.reply.emit(op, payload.get("error", "error"))
                 else:
@@ -246,17 +479,37 @@ class MirrorClient(QtCore.QObject):
         finally:
             self._stream_seq = None
             self.stopped.set()
+            self._fail_waiters(reason)
             if self._sendq is q:
                 self.stop(graceful=False)
             if gen == self._gen:
                 self.stateChanged.emit(reason)
 
-    def _on_jpeg(self, jpeg):
+    def _on_data(self, payload):
+        if framebuf.is_delta(payload):
+            try:
+                done = self.fb.apply(payload)
+            except framebuf.DeltaError:
+                # Lost sync (or a delta before any keyframe): ask once for a
+                # keyframe and drop deltas until it comes.
+                self.delta_errors += 1
+                if not self._key_asked:
+                    self._key_asked = True
+                    self.request_keyframe()
+                return
+            if payload[1] & framebuf.FLAG_KEY:
+                self._key_asked = False
+            if done:
+                self._on_frame(("rgb565", self.fb.width, self.fb.height, self.fb.snapshot()))
+            return
+        self._on_frame(("jpeg", payload))
+
+    def _on_frame(self, frame):
         self.frames += 1
         if self.recorder:
-            self.recorder.add(jpeg)
+            self.recorder.add(frame, time.time())
         with self._lock:
-            self._latest = jpeg
+            self._latest = frame
             emit = not self._signalled
             self._signalled = True
         if emit:
@@ -333,14 +586,107 @@ class Keypad(QtWidgets.QWidget):
             cl.send_key(key, action)
 
 
+SELF_UID = "e7a3d601"        # SymbioLink itself: needs symdb install (updater)
+DROP_CHUNK = 32768
+
+
+class DropHandler(QtCore.QObject):
+    """Files dropped on the window: .sis/.sisx are installed the way
+    `symdb install` does (push to C:\\Data, pkg.install to C:, remove the
+    temp file), anything else is pushed to E:\\ (C:\\Data\\ without a memory
+    card). Runs on a worker thread over the mirror's own connection (the phone
+    takes one client at a time), one file after another."""
+
+    message = QtCore.pyqtSignal(str, int)
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.q = queue.Queue()
+        self.busy = False
+        self.message.connect(self._show, Qt.QueuedConnection)
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def handle(self, paths):
+        for p in paths:
+            self.q.put(p)
+        self.message.emit("queued %d file(s) for the phone" % len(paths), 3000)
+
+    def _show(self, text, ms):
+        self.win.statusBar().showMessage(text, ms)
+
+    def _run(self):
+        while True:
+            path = self.q.get()
+            client = self.win.client
+            name = os.path.basename(path)
+            try:
+                if client is None or client._dev is None:
+                    raise OSError("not connected")
+                text = self.process(client, path)
+            except Exception as exc:  # noqa: BLE001
+                text = "%s: failed: %s" % (name, exc)
+            print("symcast: " + text, file=sys.stderr)
+            self.message.emit(text, 8000)
+
+    def push(self, client, local, remote):
+        with open(local, "rb") as fh:
+            data = fh.read()
+        client.call("fs.write", {"path": remote, "size": len(data)})
+        for at in range(0, len(data), DROP_CHUNK):
+            client.send_data(data[at:at + DROP_CHUNK])
+        res = client.call("fs.write.end", {"path": remote, "size": len(data)}, timeout=120)
+        if not res.get("ok"):
+            raise OSError(res.get("error", "write failed"))
+        return len(data)
+
+    def target_dir(self, client):
+        try:
+            client.call("fs.list", {"path": "E:\\"})
+            return "E:\\"
+        except Exception:  # noqa: BLE001
+            return "C:\\Data\\"
+
+    def process(self, client, path):
+        from .device import sis_package_uid
+        name = os.path.basename(path)
+        if name.lower().endswith((".sis", ".sisx")):
+            uid = sis_package_uid(path)
+            if uid == SELF_UID:
+                return "%s is SymbioLink itself: use `symdb install %s` (it needs the updater)" % (name, path)
+            remote = "C:\\Data\\symcast_drop_%d.sis" % (int(time.time() * 10) % 1000000)
+            self.message.emit("%s: pushing ..." % name, 0)
+            self.push(client, path, remote)
+            self.message.emit("%s: installing ..." % name, 0)
+            args = {"path": remote, "drive": "C"}
+            if uid:
+                args["uid"] = uid
+            res = client.call("pkg.install", args, timeout=300)
+            try:
+                client.call("fs.rm", {"path": remote})
+            except Exception:  # noqa: BLE001
+                pass
+            if res.get("ok"):
+                return "%s: installed (%s)" % (name, res.get("result"))
+            return "%s: install failed: %s (code %s)" % (name, res.get("result"), res.get("code"))
+        remote = self.target_dir(client) + name
+        self.message.emit("%s: pushing to %s ..." % (name, remote), 0)
+        sent = self.push(client, path, remote)
+        return "%s: pushed to %s (%d bytes)" % (name, remote, sent)
+
+
 class MirrorWindow(QtWidgets.QMainWindow):
-    def __init__(self, host, port, scale=2.0, quality=50, record=None):
+    def __init__(self, host, port, scale=2.0, quality=50, record=None, fmt="rgb565z"):
         super().__init__()
         self.setWindowTitle("symcast - %s" % (host if host.startswith("usb") else "%s:%d" % (host, port)))
-        self.host, self.port, self.quality = host, port, quality
-        self.recorder = Recorder(record) if record else None
+        self.host, self.port, self.quality, self.fmt = host, port, quality, fmt
+        self.recorder = Recorder(record, log=self._recorder_log) if record else None
         self.client = None
         self.last_jpeg = None
+        self.last_image = None
+        self.stream_format = None
+        self.drops = DropHandler(self)
+        self.setAcceptDrops(True)
         self.input_ok = True
         self._fps_frames = 0
         self._fps_t = time.time()
@@ -382,7 +728,7 @@ class MirrorWindow(QtWidgets.QMainWindow):
         self.help.hide()
 
         for seq, fn in (("Ctrl+T", self.type_text), ("Ctrl+S", self.screenshot),
-                        ("Ctrl+R", self.reconnect)):
+                        ("Ctrl+R", self.reconnect), ("Ctrl+K", self.keyframe)):
             QtWidgets.QShortcut(QtGui.QKeySequence(seq), self, fn)
         self.held = set()
         self.timer = QtCore.QTimer(self, interval=1000, timeout=self._tick)
@@ -394,7 +740,8 @@ class MirrorWindow(QtWidgets.QMainWindow):
         if self.client:
             self.client.stop()
             self.client.deleteLater()
-        self.client = MirrorClient(self.host, self.port, self.quality, self.recorder)
+        self.client = MirrorClient(self.host, self.port, self.quality, self.recorder, self.fmt)
+        self.client.formatChanged.connect(self._on_format, Qt.QueuedConnection)
         self.client.frameReady.connect(self._on_frame, Qt.QueuedConnection)
         self.client.stateChanged.connect(self.state_lbl.setText, Qt.QueuedConnection)
         self.client.capsReady.connect(self._on_caps, Qt.QueuedConnection)
@@ -414,14 +761,25 @@ class MirrorWindow(QtWidgets.QMainWindow):
         if isinstance(result, str):
             self.statusBar().showMessage("%s failed: %s" % (op, result), 4000)
 
+    def _on_format(self, fmt):
+        self.stream_format = fmt
+
+    def _recorder_log(self, msg):
+        print("symcast: " + msg, file=sys.stderr)
+
+    def keyframe(self):
+        if self.client:
+            self.client.request_keyframe()
+
     def _on_frame(self):
-        jpeg = self.client.take_frame() if self.client else None
-        if not jpeg:
+        frame = self.client.take_frame() if self.client else None
+        if not frame:
             return
-        img = QtGui.QImage.fromData(jpeg, "JPG")
+        img = Recorder.to_qimage(frame)
         if img.isNull():
             return
-        self.last_jpeg = jpeg
+        self.last_jpeg = frame[1] if frame[0] == "jpeg" else None
+        self.last_image = img
         self.frame_size = (img.width(), img.height())
         self._fps_frames += 1
         self.view.set_image(img)
@@ -431,7 +789,9 @@ class MirrorWindow(QtWidgets.QMainWindow):
         self.fps = self._fps_frames / max(now - self._fps_t, 1e-3)
         self._fps_frames, self._fps_t = 0, now
         size = "%dx%d" % self.frame_size if self.frame_size else "-"
-        self.stats_lbl.setText("%.1f fps  %s" % (self.fps, size))
+        fmt = self.stream_format or "-"
+        rec = "  REC" if self.recorder else ""
+        self.stats_lbl.setText("%.1f fps  %s  %s%s" % (self.fps, size, fmt, rec))
 
     # --------------------------------------------------------------- input
     def keyPressEvent(self, ev):
@@ -474,16 +834,41 @@ class MirrorWindow(QtWidgets.QMainWindow):
             self.client.send_text(text)
 
     def screenshot(self):
-        if not self.last_jpeg:
+        if not self.last_jpeg and self.last_image is None:
             return None
         d = os.path.expanduser("~/Pictures")
         if not os.path.isdir(d):
             d = os.getcwd()
-        path = os.path.join(d, "symcast-%s.jpg" % datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
-        with open(path, "wb") as fh:
-            fh.write(self.last_jpeg)
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        if self.last_jpeg:
+            path = os.path.join(d, "symcast-%s.jpg" % stamp)
+            with open(path, "wb") as fh:
+                fh.write(self.last_jpeg)
+        else:
+            # rgb565z frames are lossless: keep them that way.
+            path = os.path.join(d, "symcast-%s.png" % stamp)
+            self.last_image.save(path, "PNG")
         self.statusBar().showMessage("saved " + path, 4000)
         return path
+
+    # --------------------------------------------------------- drag and drop
+    def dragEnterEvent(self, ev):
+        if ev.mimeData().hasUrls() and any(u.isLocalFile() for u in ev.mimeData().urls()):
+            ev.acceptProposedAction()
+        else:
+            ev.ignore()
+
+    def dragMoveEvent(self, ev):
+        self.dragEnterEvent(ev)
+
+    def dropEvent(self, ev):
+        paths = [u.toLocalFile() for u in ev.mimeData().urls() if u.isLocalFile()]
+        paths = [p for p in paths if os.path.isfile(p)]
+        if not paths:
+            self.statusBar().showMessage("drop files (not folders) to send them to the phone", 4000)
+            return
+        ev.acceptProposedAction()
+        self.drops.handle(paths)
 
     def closeEvent(self, ev):
         if self.client:

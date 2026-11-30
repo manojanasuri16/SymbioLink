@@ -24,13 +24,27 @@ PC                                            phone
 
 ### `hello`
 
+Request (0.6): `{"client": "symdb", "proto": 1, "hello": 2, "pc_id": "<16 hex>"}`
+(`pc_id` only once this PC has one, see *Pairing*).
+
 ```json
-{"ok": true, "proto": 1, "server": "symbiolink 0.5.0",
- "device": {...}, "caps": {...}}
+{"ok": true, "proto": 1, "hello": 2, "server": "symbiolink 0.6.0",
+ "device": {...}, "caps": {...},
+ "auth": {"state": "ok", "phone_id": "3f2a9c0d11e4b7a8",
+          "challenge": "<32 hex>", "paired": 1, "trusted": 0, "via": "tcp",
+          "methods": ["hmac-md5"], "pairing": "spake2-modp2048-md5"}}
 ```
 
 `device` is the same object `info` returns; `caps` is the same object `caps`
 returns. Sent by `symdb connect` and by every `Device.connect()`.
+
+`hello` version 2 (0.6): until the connection is authenticated
+(`auth.state` `"required"`) the reply carries only `device.model`, no caps.
+A client that does not send `"hello": 2` on a connection that needs
+pairing gets `ERR "pairing required: this symdb/symcast is too old for
+SymbioLink 0.6 (pip install -U symbiolink), then run 'symdb pair'"`, so a
+0.5 client stops with that message instead of failing later. A 0.5 server
+has no `auth` object; 0.6 clients then work as before.
 
 ### `caps`
 
@@ -145,6 +159,54 @@ on the stop request's seq; no stream `DATA` follows that reply. With
 `{"ok": true, "end": true, "frames": n}`. A capture failure ends the stream
 with an `ERR` on the stream's seq. Only one stream at a time
 (`a stream is already running`). Disconnecting stops the stream.
+
+#### Stream formats: `jpeg` and `rgb565z` (0.6.0)
+
+`screen.stream` takes an optional `"format"`: `"jpeg"` (default, the frames
+above) or `"rgb565z"`. The phone lists what it can do in
+`caps.screen.formats` (`["rgb565z", "jpeg"]` when `_symbiolink.pyd` has
+`capture_delta`); the stream reply says which one it picked in `"format"`
+(`mime` `application/x-symbiolink-rgb565z` for rgb565z). A server older than
+0.6.0 ignores the argument and sends no `"format"`: that means JPEG, so a
+client asks for rgb565z and decodes whatever the reply (or the first byte of
+each payload: `0xFF` JPEG, `0x5A` rgb565z) says.
+
+rgb565z sends only what changed. The phone copies the screen into an RGB565
+bitmap, compares it with the previous frame in 16-row bands, and sends each
+run of changed bands as one rectangle: the union of the changed column spans,
+raw RGB565 compressed with zlib. While the screen does not change it sends
+nothing (and polls it every 30-120 ms). One screen update is one or more
+`DATA` frames on the stream's seq, each payload at most 65536 bytes, all
+integers little-endian:
+
+```
+payload  offset 0  u8   0x5A ('Z')
+                1  u8   flags: 1 = keyframe, 2 = last piece of this update
+                2  u16  update number (wraps; the same in every piece)
+                4  u16  screen width
+                6  u16  screen height
+                8  u16  rect count in this piece
+               10  u16  piece index (0, 1, ...)
+               12       rect count x rect
+rect            0  u16  x
+                2  u16  y
+                4  u16  w
+                6  u16  h
+                8  u32  zlen
+               12       zlen bytes: a zlib stream (RFC 1950) of w*h*2 bytes,
+                        rows top to bottom, pixels RGB565 little-endian
+                        (r5 g6 b5, red in the high bits)
+```
+
+A keyframe covers the whole screen (every band, full width). The first update
+of a stream is a keyframe, and so is the first one after the screen size
+changes (rotation). Apply the rects of each piece to a framebuffer of the
+given size; show the framebuffer when a piece has flag 2. A client that loses
+sync (a delta before any keyframe, a bad rect) sends
+`screen.stream.key` (no args, reply `{"ok": true, "streaming": true}`) and
+drops deltas until the next keyframe arrives; the reply may arrive before or
+after that keyframe. Flow control is the same as JPEG: the phone captures the
+next update only after the previous one has been fully written.
 
 ### `input.key` (0.2.0)
 
@@ -278,6 +340,179 @@ this every 0.5 s with the returned `offset`.
 `log.list` → `{"ok": true, "logs": [{"path": "E:\\symbiolink_log.txt", "size": n}]}`:
 `*_log.txt` in `E:\`, `C:\Data\` and `C:\`.
 
+## Pairing and security (0.6)
+
+Without pairing anyone on the same Wi-Fi could control the phone. From 0.6
+every connection must authenticate before any op except `hello`, `auth`,
+`pair.begin`, `pair.exchange`, `pair.confirm` and `link.relay`; others get
+`ERR "not paired: this PC is not paired with the phone (run 'symdb pair' ...)"`,
+and `DATA`/`CHAN`/`ACK` frames are refused or dropped.
+
+**USB is trusted.** `symbiolink_usb.exe` is started with a per-install random
+token (128 bit, kept in the app's private folder) on its command line and
+sends `REQ {"op":"link.relay","args":{"token":"…"}}` (seq 0, no reply) as
+the first frame of each TCP session, before any byte from the PC. A session
+whose first frame carries the right token is trusted: no pairing, and
+`symdb pair` over USB needs no code. The phone cannot tell a loopback client
+from a Wi-Fi one any other way (PyS60's `accept()` reports no usable peer
+address). A 0.5.x relay sends no token, so with it USB needs pairing like
+Wi-Fi. Bluetooth is not trusted.
+
+**Pairing** (once per PC and phone), SPAKE2 over the RFC 3526 2048-bit MODP
+group (generator 2), password `w` = the 6-digit code as an integer (0 over
+USB), blinding elements `M`/`N` (squares of hash-derived numbers, constants
+in `auth.py` on both sides):
+
+```
+REQ pair.begin {"pc_id": "<16 hex>", "name": "laptop"}
+RES {"ok": true, "phone_id": "…", "code_required": true, "expires_s": 120, "tries": 3}
+        the phone shows the code (canvas + global note); the user types it
+REQ pair.exchange {"x": hex(X)}            X = g^x * M^w mod p, x 256-bit random
+RES {"ok": true, "y": hex(Y), "confirm": hex16}   Y = g^y * N^w mod p
+        Z = (X / M^w)^y on the phone, (Y / N^w)^x on the PC
+        K = MD5("symbiolink-pair-1|pc_id|phone_id|w|hex X|hex Y|hex Z")
+        confirm = HMAC-MD5(K, "phone-confirm"); the PC checks it
+REQ pair.confirm {"confirm": HMAC-MD5(K, "pc-confirm")}
+RES {"ok": true, "phone_id": "…"}
+        both store key = HMAC-MD5(K, "long-term-key") (16 bytes, hex)
+```
+
+Hex numbers are lower case without leading zeros. A wrong code shows up on
+the PC as a wrong phone `confirm`; the PC then sends a wrong `pair.confirm`
+and may retry `pair.exchange` (3 tries per code). After 3 wrong codes the
+pairing stops and `pair.begin` is refused for 30 s. A code expires after
+120 s; one pairing at a time. Someone who sniffs the exchange learns nothing
+(Diffie-Hellman); an active attacker gets one guess at the code per try.
+
+**Every later connection** (mutual challenge-response):
+
+```
+RES hello …"auth": {"state": "required", "challenge": C, "phone_id": P}
+REQ auth {"pc_id": I, "nonce": n, "mac": HMAC-MD5(key, "auth1|C|n|I|P")}
+RES {"ok": true, "mac": HMAC-MD5(key, "auth2|n|C|P|I")}
+```
+
+The PC checks the phone's `mac` too, so a fake phone on the LAN is detected.
+Every attempt gets a new challenge; 5 failures close the connection's
+chances (`too many failed attempts`). `hello` is then sent again to get the
+full reply.
+
+`pair.list` → `{"pcs": [{"pc_id", "name", "self"}]}` and
+`pair.forget {"pc_id": …}` / `{"all": true}` → `{"forgotten": n}` need an
+authenticated session. On the phone **Options → Paired PCs → Forget all**
+does the same. Keys live in `C:\private\e7a3d601\symbiolink_keys.txt`
+(phone; `C:\Data\symbiolink\` if the private folder is not writable) and
+`~/.config/symbiolink/keys.json` (PC, mode 0600).
+
+**Second connection while a client is authenticated.** It is kept on
+probation instead of replacing the working client: only the open ops above
+are answered, and the working client is replaced only once the newcomer
+authenticates (a reconnecting PC, the USB relay with its token). A probe
+that has not authenticated after 20 s is dropped. An unauthenticated client
+still replaces an unauthenticated one, as before.
+
+**Limits.** HMAC-MD5 is used because PyS60 1.4.5 has `md5` but no `sha`; HMAC
+does not depend on MD5's broken collision resistance. Randomness on the phone
+comes from an MD5 pool (seed file kept across runs, clock jitter, free RAM,
+arrival times of every received chunk) because Python 2.2 has no
+`os.urandom`. Authentication protects the start of a session: frames are not
+encrypted or individually MACed, so an attacker who can take over a TCP
+connection on the LAN (ARP spoofing) can still read or inject traffic. Pair
+over USB if the Wi-Fi is not trusted at all.
+
+## Port forwarding (0.6)
+
+`symdb forward` / `symdb reverse` carry TCP connections inside the existing
+SL/1 connection (Wi-Fi, USB or Bluetooth), as `adb forward` / `adb reverse`.
+Two frame types (see protocol/slproto.md): `CHAN` (4) carries bytes, seq =
+channel id, empty payload = close; `ACK` (5) returns flow-control credit,
+payload = ASCII decimal number of bytes written to the local socket.
+
+**Flow control.** Per channel and direction at most `WINDOW` = 65536 bytes may
+be sent and not yet acknowledged. The phone acknowledges after each write to
+the local socket (every 16 KB or when its queue is empty); the PC after each
+write. The phone also stops reading its channel sockets while more than 8
+blocks wait for the PC link, so a slow link (Bluetooth, USB under load)
+throttles the phone apps instead of filling the phone's memory.
+
+**Channel ids.** 1..0x7fff are chosen by the PC (`chan.open`), 0x8000..0xffff
+by the phone (accepted reverse connections).
+
+### `chan.open` (forward)
+
+`{"id": 1, "host": "example.com", "port": 80}`. The phone resolves the host,
+connects (callback socket) and then answers `RES {"ok": true, "id": 1,
+"target": "example.com:80"}`, or `ERR "connect … failed: …"`. Bytes flow as
+`CHAN` frames with seq 1 in both directions from then on.
+
+### `chan.listen` / `chan.unlisten` (reverse)
+
+`{"port": 8080}` (1024-65535) → `RES {"ok": true, "port": 8080,
+"max_channels": 4, "window": 65536}`. The phone listens on **127.0.0.1**
+only (phone apps can connect, the Wi-Fi cannot). Every accepted connection
+is reported as another `RES` on the listen request's seq:
+`{"ok": true, "event": "accept", "id": 32768, "port": 8080}`; the PC then
+connects to its target and joins the two. When the PC disconnects all
+channels close and listening ports stop accepting (the socket stays bound
+for the next client, because closing a PyS60 socket stops the phone's
+socket server); `chan.listen` on the same port reuses it.
+
+### `chan.close`, `chan.list`
+
+`chan.close {"id": n}` (same as an empty `CHAN`). `chan.list` →
+`{"channels": [{"id", "state", "rx", "tx", "target"}], "listening": [8080],
+"max_channels": 4, "window": 65536}`.
+
+**Limits.** At most 4 channels and 2 listening ports at a time on the phone:
+the PyS60 socket server session has 16 message slots and every channel holds
+a pending receive and send. More connections are refused (`chan.open` ERR,
+reverse connections closed at once). No half-close: PyS60 sockets only
+support `shutdown(2)`, so a channel closes in both directions at once. Only
+one client connection exists on the phone, so all tunnels of a session run
+in one `symdb forward/reverse` process (`-L` / `-R` combine them); another
+symdb command takes the connection over and ends them.
+
+## Bluetooth transport (0.6)
+
+With **Options → Bluetooth → On** (flag file `C:\Data\symbiolink_bt_on.txt`)
+the server opens an RFCOMM listener on the first free channel
+(`bt_rfcomm_get_available_server_channel`) and advertises it as an SDP
+service named `SymbioLink` (`bt_advertise_service`). The channel is in the
+Wi-Fi announcement (`"bt": n`) and in `caps.bluetooth`. Same SL/1 bytes and the
+same pairing as Wi-Fi. On the PC (Linux/BlueZ, `socket.AF_BLUETOOTH`):
+`symdb -s bt:00:1D:FD:8A:AD:44[/CH] …`; without a channel the last one that
+worked is used, else channels 1-12 are probed with a `hello`. The phone and
+the PC must be paired in the system Bluetooth settings first.
+
+### `clip.get`, `clip.set` (0.6.x)
+
+`clip.get` → `{"ok": true, "text": "…", "length": n}` (plus `"truncated": true`
+when the clipboard holds more than 16384 characters; `length` is the full
+size). `clip.set {"text": "…"}` (max 16384 characters) → `{"ok": true,
+"length": n}`. Plain text through `CClipboard` + `CPlainText`
+(`KClipboardUidTypePlainText`), the store S60 editors' Copy/Paste use; `"\n"`
+is the paragraph separator (U+2029 on the phone). An empty clipboard reads as
+`""`. `caps.clipboard` reports it. In the app it needs `_symbiolink.pyd` with
+`clip_get`; the background server has it built in.
+
+### Background server (`symbiolinkd`, 0.6.x)
+
+When the app is closed, `symbiolinkd.exe` answers on the same port (design in
+ARCHITECTURE.md). Its `hello` has the same shape plus `"daemon": true`;
+`server` is `"symbiolinkd x.y.z"`, `info.server_kind` is `"daemon"` and
+`caps.daemon.ops` lists the ops it implements (a subset of the above: no
+battery, events, SMS, contacts, camera, audio, py.exec, net.ap, forwarding,
+pairing). Other ops answer `ERR "unknown op '…' (the background server
+symbiolinkd has the core ops only; 'symdb daemon app' starts the full
+SymbioLink app)"`; `pair.begin` / `pair.exchange` / `pair.confirm` start the
+app and answer an `ERR` asking to run `symdb pair` again.
+
+`app.py` (no args) → `{"ok": true, "uid": "e7a3d601", "code": 0, "result":
+"ok", "reconnect_after": 12, "detail": "…"}`: starts the PyS60 app. As soon
+as it runs the daemon drops the connection and the app takes the port;
+reconnect after `reconnect_after` seconds. `app.start` of `e7a3d601` replies
+the same `reconnect_after`.
+
 ## Errors the client can expect
 
 | Error text | Cause |
@@ -288,6 +523,11 @@ this every 0.5 s with the returned `offset`.
 | `listen failed: …` | the phone could not bind port 47020 |
 | `unknown key '…' (known: …)` | `input.key` name not in the device key table |
 | `key injection needs _symbiolink.pyd` | the native module did not load |
+| `not paired: …` | the op needs an authenticated connection (0.6) |
+| `pairing required: … too old …` | a 0.5 client on a connection that needs pairing |
+| `authentication failed: …` | the PC's key does not match the phone's (pair again) |
+| `wrong code (n of 3 tries left)` | `pair.confirm` with a wrong code |
+| `too many channels (4 at a time on the phone)` | `chan.open` beyond the slot budget |
 
 ## Versioning
 
@@ -313,6 +553,90 @@ idVendor 0421 (raw mode, stdlib only), probing each with `hello` when there
 are several: `symdb connect --usb [DEV]`, `symdb -s usb ...`,
 `symdb -s usb:/dev/ttyACM1 ...`, `symcast --usb [DEV]`.
 
+`UsbLibTransport` (0.6, `pip install 'symbiolink[usb]'`, `-s usblib[:BUS-ADDR[:IF]]`)
+talks to the same port through libusb instead of a serial driver: it picks
+the CDC-ACM interface with protocol 255 (N79: interfaces 3/4 per the 0.3
+notes; N82 in PC Suite mode: 12/13) and its data interface, claims both
+(detaching `cdc_acm` on Linux), sends `SET_LINE_CODING` and
+`SET_CONTROL_LINE_STATE` DTR|RTS, and moves bytes over the bulk endpoints.
+Closing drops DTR/RTS, which ends the relay's TCP session like closing the
+tty does. Windows needs the WinUSB driver bound to both interfaces (Zadig),
+macOS nothing; neither is tested.
+
 Linux needs `src/symbiolink/data/70-symbiolink.rules` (`symdb setup-udev`). It makes `cdc_acm` bind the
 vendor-protocol port (so it appears as `/dev/ttyACM1`) and grants the logged-in
 user access. Without it no serial port is found.
+
+## Feature ops (0.6, `phone/server/features.py`)
+
+Each has a capability entry in `caps`: `events`, `sms`, `sms_send`,
+`contacts`, `calllog`, `camera`, `audio`, `py`, `crashlog` (state `ok`,
+`degraded`, `unverified` or `unsupported` with a `detail` reason, e.g. a
+missing PyS60 module).
+
+### Events: `events.subscribe`, `events.poll`, `events.unsubscribe`
+
+```
+REQ  seq=7 {"op":"events.subscribe"}  -> RES seq=7 {"ok":true,"push":true,"pending":[...],"errors":[]}
+                                         DATA seq=7 {"type":"sms","id":..,"from":"+31..","text":"..","time":..,"ts":..}
+                                         DATA seq=7 {"type":"missed_call","number":"..","name":"..","time":..,"ts":..}
+```
+
+The first `events.subscribe` (or `events.poll`) starts the watchers: new SMS
+via `inbox.Inbox().bind` (instant), missed calls by polling
+`logs.calls(mode='missed')` every 10 s. Events are pushed as unsolicited
+`DATA` frames carrying the subscribe request's seq until the client
+disconnects or sends `events.unsubscribe`. The last 50 events are also queued;
+`events.poll` (`{"clear": true}` default) returns and clears them, for clients
+that cannot take unsolicited frames. A subscribed connection should not be
+used for other requests (event frames interleave); open a second one.
+
+### SMS: `sms.list`, `sms.send`
+
+`sms.list {"folder":"inbox|sent|outbox|draft","limit":50}` ->
+`{"ok":true,"folder":"inbox","total":N,"messages":[{"id","time","address","text","unread"}]}`,
+newest first. `sms.send {"number":"+..","text":"..","confirm":true}` calls
+`messaging.sms_send`; without `confirm` it is refused. Restoring SMS is not
+possible: PyS60 1.4.5 has no API to create messages in a folder.
+
+### Contacts: `contacts.list`, `contacts.export`, `contacts.import`
+
+`contacts.list` -> `{"contacts":[{"id","name","numbers":[..]}]}`.
+`contacts.export` -> RES `{"count","size","mime":"text/vcard"}` then `DATA`
+(all contacts as vCards, `export_vcards`). `contacts.import {"path","remove"}`
+imports a .vcf already pushed to the phone (default
+`C:\Data\symbiolink_import.vcf`); duplicates are not merged.
+
+### Python: `py.exec`
+
+`{"code":"...","reset":false}` -> `{"ok","mode":"eval|exec","out","result","error"}`.
+Code that compiles as an expression is evaluated and `result` is its repr;
+otherwise it is executed. stdout/stderr are captured into `out`; an exception
+gives `ok:false` and the traceback in `error`. The namespace persists for the
+server's lifetime (`reset` starts a new one). It runs inside the server: a
+blocking call blocks the server.
+
+### Camera: `camera.snap`
+
+`{"size":[640,480],"quality":75,"position":0}` -> RES
+`{"mime":"image/jpeg","width","height","size"}` + `DATA`. `size` must be one of
+`camera.image_sizes()`; the camera is released afterwards.
+
+### Audio: `audio.record`, `audio.status`, `audio.stop`
+
+`audio.record {"path":"C:\\Data\\symbiolink_rec.wav","seconds":5}` starts
+`audio.Sound.record()` and a timer stops it; the format follows the file
+extension (.wav, .amr). `audio.status` -> `{"recording":bool,"path","size"}`.
+The PC then pulls the file with `fs.read`/`log.read`. There is no live audio
+stream: PyS60 1.4.5 records only to a file and cannot read it while recording.
+
+### Crash capture
+
+Not an op. The SIS installs `\resource\symbiolink_crash.py`; a PyS60 app that
+runs `import symbiolink_crash; symbiolink_crash.install(u'MyApp')` gets
+uncaught exceptions (including those in appuifw callbacks, which go through
+`sys.excepthook`) appended to `E:\symbiolink_crash_log.txt` (or
+`C:\Data\...`). `symdb logcat` with no path shows it with every other
+`*_log.txt`. Not captured: apps that do not import the module, native panics
+(KERN-EXEC, USER), and exceptions an app catches itself (use
+`symbiolink_crash.guard(func)` / `log_exc()` there).

@@ -22,6 +22,8 @@ import minijson
 import s60v3
 from handlers import Handlers, Unsupported
 import handlers as handlers_mod
+import auth as auth_mod
+import tunnel as tunnel_mod
 
 try:
     import n79
@@ -29,7 +31,7 @@ try:
 except Exception:
     DEVICE = None
 
-VERSION = 'symbiolink 0.5.9'
+VERSION = 'symbiolink 0.6.0'
 PORT = 47020                 # default; Options > Port can change it
 PORT_FILE = 'C:\\Data\\symbiolink_port.txt'   # also read by symbiolink_usb.exe
 
@@ -48,11 +50,13 @@ def load_port():
     return PORT
 ANNOUNCE_PORT = 47021
 TICK = 0.4
+STREAM_IDLE_S = 0.03         # rgb565z: re-check an unchanged screen after this
 ANNOUNCE_EVERY = 12          # ticks between UDP announcements (~5 s)
 # Per-frame / per-send trace lines: off unless DEBUG is set here or the file
 # C:\Data\symbiolink_debug.txt exists when the app starts.
 DEBUG = 0
 DEBUG_FLAG = 'C:\\Data\\symbiolink_debug.txt'
+BT_FLAG = 'C:\\Data\\symbiolink_bt_on.txt'   # Bluetooth transport on
 BOOT_WINDOW_S = 120          # started this soon after boot = started by the startup list
 
 LOG_PATHS = ['E:\\symbiolink_log.txt', 'C:\\Data\\symbiolink_log.txt',
@@ -129,6 +133,9 @@ class Bridge(object):
         self.platform = s60v3.S60v3Platform(log=self.log, device=DEVICE)
         self.model = u'Symbian'
         self.handlers = Handlers(self.platform, VERSION)
+        # Unsolicited event frames (features.py events.subscribe).
+        self.handlers.event_push = lambda seq, obj, s=self: s.send_json(proto.TYPE_DATA, seq, obj)
+        self.handlers.event_conn = lambda s=self: s.conn
         self.port = load_port()
         self.debug = DEBUG
         try:
@@ -138,6 +145,23 @@ class Bridge(object):
             pass
         self.quit_app = 0
         self.after_tries = 0
+        # Pairing / authentication (auth.py) and port forwarding (tunnel.py).
+        # self.sess is the active connection's auth state; self.probe holds a
+        # second connection that arrived while an authenticated client was
+        # connected: it replaces that client only once it authenticates, so
+        # an unpaired device on the Wi-Fi cannot kick a working session.
+        self.next_gen = 0
+        self.sess = None
+        self.probe = None
+        self.pair_code = None
+        self.pair_note_at = 0
+        self.auth = auth_mod.Auth(log=self.log, notify=self.on_pair_code)
+        self.tunnels = tunnel_mod.Tunnels(self)
+        self.bt_sock = None
+        self.bt_channel = None
+        self.bt_accept_pending = 0
+        self.bt_state = ('unverified', 'not started')
+        self.handlers.link_caps = self.link_caps
 
     # ------------------------------------------------------------------- ui
     def dbg(self, msg):
@@ -196,9 +220,124 @@ class Bridge(object):
                                 (label, ((u'On', self.bootstart_on),
                                          (u'Off', self.bootstart_off))),
                                 (u'Wi-Fi network', self.choose_wifi),
-                                (u'Port (%d)' % self.port, self.choose_port)]
+                                (u'Port (%d)' % self.port, self.choose_port),
+                                (u'Paired PCs (%d)' % len(self.auth.keys),
+                                 ((u'Show', self.show_paired),
+                                  (u'Forget all', self.forget_paired))),
+                                (u'Bluetooth (%s)' % (self.bt_enabled() and u'on' or u'off'),
+                                 ((u'On', self.bt_on), (u'Off', self.bt_off)))]
         except:
             pass
+
+    def link_caps(self):
+        sess = self.sess or {}
+        return {'auth': {'state': 'ok', 'detail': 'pairing (SPAKE2, 6-digit code) + '
+                         'HMAC-MD5 challenge; %d paired PCs; this session: %s'
+                         % (len(self.auth.keys), sess.get('trusted') and 'USB (trusted)'
+                            or 'paired'), 'paired': len(self.auth.keys)},
+                'forward': {'state': 'unverified', 'detail': 'chan.open / chan.listen, '
+                            'max %d channels, window %d' % (tunnel_mod.MAX_CHANNELS,
+                                                            tunnel_mod.WINDOW),
+                            'max_channels': tunnel_mod.MAX_CHANNELS},
+                'bluetooth': {'state': self.bt_state[0], 'detail': self.bt_state[1],
+                              'channel': self.bt_channel}}
+
+    # ------------------------------------------------------------ pairing
+    def on_pair_code(self, text):
+        """auth.py: a PC asked to pair (text = the code) or it ended (None)."""
+        self.pair_code = text
+        if text is None:
+            self.status = u'pairing ended'
+            self.redraw()
+            return
+        self.status = u'pairing code %s' % text
+        try:
+            e32.reset_inactivity()
+        except:
+            pass
+        self.pair_note(text)
+        self.redraw()
+
+    def pair_note(self, text):
+        # A global note is visible even while SymbioLink is in the background
+        # and does not block (appuifw.note would run a nested scheduler inside
+        # a socket callback).
+        self.pair_note_at = time.time()
+        try:
+            import globalui
+            globalui.global_note(u'SymbioLink pairing code: %s' % text, 'info')
+        except Exception, e:
+            self.log(u'pairing note failed: %s' % str(e))
+
+    def show_paired(self):
+        pcs = self.auth.paired()
+        if not pcs:
+            appuifw.note(u'No paired PCs', 'info')
+            return
+        names = []
+        for pc_id, name in pcs:
+            names.append(u'%s (%s)' % (name.decode('utf-8', 'replace'), pc_id[:6]))
+        appuifw.selection_list(names)
+
+    def forget_paired(self):
+        if not self.auth.keys:
+            appuifw.note(u'No paired PCs', 'info')
+            return
+        if not appuifw.query(u'Forget all %d paired PCs?' % len(self.auth.keys), 'query'):
+            return
+        try:
+            n = self.auth.forget(None)
+        except Exception, e:
+            appuifw.note(u'Forget failed: %s' % str(e), 'error')
+            return
+        self.log(u'forgot %d paired PCs' % n)
+        # the connected PC (unless USB-trusted) must pair again too
+        if self.sess is not None and not self.sess['trusted'] and self.conn is not None:
+            self.drop_client()
+        appuifw.note(u'Paired PCs forgotten', 'conf')
+        self.set_menu()
+        self.redraw()
+
+    def auth_op(self, sess, seq, op, args, reply):
+        """Auth gate shared by the active connection and the probe. Returns 1
+        when the frame was handled here (hello, auth ops, refusal)."""
+        if op == 'hello':
+            try:
+                fields = self.auth.hello_fields(sess, args)
+            except auth_mod.AuthError, e:
+                reply(proto.TYPE_ERR, seq, {'error': str(e)})
+                return 1
+            if sess['authed']:
+                result = self.handlers.hello(args)[0]
+            else:
+                result = {'ok': True, 'proto': 1, 'server': VERSION,
+                          'device': {'model': self.model}}
+            result['hello'] = auth_mod.HELLO_VERSION
+            result['auth'] = fields
+            reply(proto.TYPE_RES, seq, result)
+            return 1
+        if op in auth_mod.Auth.OPS:
+            if op in ('pair.list', 'pair.forget') and not sess['authed']:
+                reply(proto.TYPE_ERR, seq, {'error': self.auth.denied_text(sess)})
+                return 1
+            try:
+                result = self.auth.handle(sess, op, args)
+            except auth_mod.AuthError, e:
+                reply(proto.TYPE_ERR, seq, {'error': str(e)})
+                return 1
+            except Exception, e:
+                self.log(u'auth %s failed: %s' % (op, trace_text()))
+                reply(proto.TYPE_ERR, seq, {'error': '%s failed: %s' % (op, str(e))})
+                return 1
+            if result is not None:
+                reply(proto.TYPE_RES, seq, result)
+            if op == 'pair.confirm' or op == 'pair.forget':
+                self.set_menu()
+            return 1
+        if not sess['authed']:
+            reply(proto.TYPE_ERR, seq, {'error': self.auth.denied_text(sess)})
+            return 1
+        return 0
 
     def choose_wifi(self):
         """Pick the Wi-Fi access point SymbioLink uses from now on."""
@@ -278,7 +417,15 @@ class Bridge(object):
         _hi, _lo = proto.crc32_pair('{"op":"hello"}')
         c.text((6, y), u'crc selftest %04x%04x' % (_hi, _lo), fill=0x808080)
         y = y + 20
-        if self.status:
+        if self.pair_code:
+            c.text((6, y), u'Pairing code (type it on the PC):', fill=0xFFFFFF)
+            y = y + 34
+            try:
+                c.text((20, y), self.pair_code, fill=0x60FF60, font=(u'normal', 30))
+            except:
+                c.text((20, y), self.pair_code, fill=0x60FF60)
+            y = y + 20
+        elif self.status:
             c.text((6, y), self.status, fill=0xFFD060)
             y = y + 16
         for line in self.lines:
@@ -291,8 +438,12 @@ class Bridge(object):
     def start_usb(self):
         # symbiolink_usb.exe relays the USB CDC-ACM port to this listener on
         # 127.0.0.1; it is single-instance, so starting it again is harmless.
+        # The relay gets the per-install token on its command line and sends
+        # it (link.relay) as the first frame of every session, which is how
+        # the server knows a connection came over the cable (0.6.0 relays;
+        # older ones ignore it and their sessions need pairing like Wi-Fi).
         try:
-            e32.start_exe(u'symbiolink_usb.exe', u'')
+            e32.start_exe(u'symbiolink_usb.exe', unicode(self.auth.relay_token or ''))
             self.platform.usb_state = ('ok', 'relay started (symbiolink_usb.exe, '
                                        'log E:\\symbiolink_usb_log.txt)')
             self.log(u'usb relay started')
@@ -368,6 +519,11 @@ class Bridge(object):
     def open_listener(self):
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                # rebind quickly after symbiolinkd hands the port over
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            except Exception:
+                pass
             sock.bind(('0.0.0.0', self.port))
             sock.listen(1)
             self.sock = sock
@@ -379,6 +535,75 @@ class Bridge(object):
             self.status = u'listen failed: %s' % str(e)
             self.log(u'listen failed: %s' % str(e))
             return 0
+
+    # ----------------------------------------------------------- bluetooth
+    # Optional third transport: an RFCOMM server advertised as "SymbioLink".
+    # Off by default (Options > Bluetooth > On writes BT_FLAG) so a phone with
+    # Bluetooth off never gets asked about it. Same SL/1 bytes, same pairing.
+    def bt_enabled(self):
+        try:
+            return os.path.exists(BT_FLAG)
+        except:
+            return 0
+
+    def bt_on(self):
+        try:
+            fh = open(BT_FLAG, 'w')
+            fh.write('on\n')
+            fh.close()
+        except Exception, e:
+            appuifw.note(u'Saving failed: %s' % str(e), 'error')
+            return
+        self.open_bt()
+        if self.bt_sock is not None:
+            appuifw.note(u'Bluetooth on, channel %s' % self.bt_channel, 'conf')
+        else:
+            appuifw.note(u'Bluetooth failed: %s' % self.bt_state[1], 'error')
+        self.set_menu()
+
+    def bt_off(self):
+        try:
+            if os.path.exists(BT_FLAG):
+                os.remove(BT_FLAG)
+        except:
+            pass
+        appuifw.note(u'Bluetooth off after a restart of SymbioLink', 'info')
+        self.set_menu()
+
+    def open_bt(self):
+        if self.bt_sock is not None or not self.bt_enabled():
+            if not self.bt_enabled():
+                self.bt_state = ('unsupported', 'off (Options > Bluetooth > On)')
+            return
+        try:
+            sock = socket.socket(socket.AF_BT, socket.SOCK_STREAM)
+            ch = socket.bt_rfcomm_get_available_server_channel(sock)
+            sock.bind(('', ch))
+            sock.listen(1)
+            socket.bt_advertise_service(u'SymbioLink', sock, True, socket.RFCOMM)
+            self.bt_sock = sock
+            self.bt_channel = ch
+            self.bt_state = ('ok', 'RFCOMM channel %d, service SymbioLink' % ch)
+            self.log(u'bluetooth: RFCOMM channel %d' % ch)
+            try:
+                self.platform.bt_state = self.bt_state
+            except:
+                pass
+        except Exception, e:
+            self.bt_sock = None
+            self.bt_state = ('unsupported', 'RFCOMM server failed: %s' % str(e))
+            self.log(u'bluetooth failed: %s' % str(e))
+
+    def arm_bt_accept(self):
+        if self.exiting or self.bt_sock is None or self.bt_accept_pending:
+            return
+        self.bt_accept_pending = 1
+        try:
+            self.raw(self.bt_sock).accept(lambda res, s=self: s.on_accept(res, 'bt'))
+        except Exception, e:
+            self.bt_accept_pending = 0
+            self.log(u'bt accept arming failed: %s' % str(e))
+            self.bt_sock = None
 
     def open_announcer(self):
         try:
@@ -404,8 +629,17 @@ class Bridge(object):
             self.accept_pending = 0
             self.log(u'accept arming failed: %s' % str(e))
 
-    def on_accept(self, res):
-        self.accept_pending = 0
+    def new_gen(self):
+        # One counter for the active connection and the probe, so a callback
+        # can always tell which connection it belongs to.
+        self.next_gen = self.next_gen + 1
+        return self.next_gen
+
+    def on_accept(self, res, via='tcp'):
+        if via == 'bt':
+            self.bt_accept_pending = 0
+        else:
+            self.accept_pending = 0
         if self.exiting:
             return
         if is_err(res) or res is None or type(res) is not type(()):
@@ -419,20 +653,158 @@ class Bridge(object):
         if conn is None or not hasattr(conn, 'recv'):
             self.status = u'accept failed, retrying'
             return
+        if self.conn is not None and self.sess is not None and self.sess['authed']:
+            # Keep the authenticated client until the newcomer authenticates
+            # (a reconnecting PC or the USB relay does so at once).
+            self.drop_probe()
+            self.probe = {'conn': conn, 'gen': self.new_gen(), 'parser': proto.Parser(),
+                          'outq': [], 'sending': 0, 'recv_pending': 0,
+                          'sess': self.auth.session(via),
+                          'deadline': time.time() + 20}
+            self.log(u'second client (%s) on probation' % via)
+            self.arm_probe_recv()
+            return
         if self.conn is not None:
             self.log(u'new client replaces the old one')
             self.drop_client()
-        self.gen = getattr(self, 'gen', 0) + 1
+        self.gen = self.new_gen()
         self.recv_pending = 0
         self.conn = conn
+        self.sess = self.auth.session(via)
         self.parser = proto.Parser()
         self.saw_first_chunk = 0
         self.outq = []
         self.sending = 0
         self.send_ticks = 0
-        self.status = u'client connected'
-        self.log(u'client connected')
+        self.status = u'client connected (%s)' % via
+        self.log(u'client connected (%s)' % via)
         self.redraw()
+
+    # ---------------------------------------------------------- probation
+    def drop_probe(self):
+        p, self.probe = self.probe, None
+        if p is None:
+            return
+        self.auth.end_session(p['sess'])
+        try:
+            p['conn'].shutdown(2)
+        except:
+            pass
+
+    def arm_probe_recv(self):
+        p = self.probe
+        if p is None or p['recv_pending'] or self.exiting:
+            return
+        p['recv_pending'] = 1
+        try:
+            self.raw(p['conn']).recv(4096, 0,
+                                     lambda res, g=p['gen'], s=self: s.on_recv(res, g))
+        except Exception, e:
+            self.log(u'probe recv failed: %s' % str(e))
+            self.drop_probe()
+
+    def probe_reply(self, ftype, seq, obj):
+        p = self.probe
+        if p is None:
+            return
+        p['outq'].append(proto.pack(ftype, seq, minijson.dumps(obj)))
+        self.probe_pump()
+
+    def probe_pump(self):
+        p = self.probe
+        if p is None or p['sending'] or not p['outq']:
+            return
+        p['sending'] = 1
+        try:
+            res = self.raw(p['conn']).send(p['outq'][0], 0,
+                                           lambda r, g=p['gen'], s=self: s.on_sent(r, g))
+        except Exception, e:
+            self.log(u'probe send failed: %s' % str(e))
+            self.drop_probe()
+            return
+        if res is not None:
+            p['sending'] = 0
+            self.probe_sent((res,))
+
+    def probe_sent(self, res):
+        p = self.probe
+        p['sending'] = 0
+        if type(res) is types.TupleType and len(res) == 1:
+            res = res[0]
+        if is_err(res):
+            self.drop_probe()
+            return
+        try:
+            sent = int(res)
+        except:
+            sent = 0
+        if sent <= 0:
+            sent = len(p['outq'][0])
+        p['outq'][0] = p['outq'][0][sent:]
+        if not p['outq'][0]:
+            p['outq'].pop(0)
+        self.probe_pump()
+
+    def probe_recv(self, res):
+        p = self.probe
+        p['recv_pending'] = 0
+        if is_err(res) or res is None or res == '':
+            self.drop_probe()
+            return
+        self.auth.pool.stir(len(res))
+        try:
+            frames = p['parser'].feed(res)
+        except Exception, e:
+            self.log(u'probe protocol error: %s' % str(e))
+            self.drop_probe()
+            return
+        promoted = 0
+        for frame in frames:
+            if promoted:
+                self.handle_frame_safe(frame)
+                continue
+            sess = p['sess']
+            sess['frames'] = sess['frames'] + 1
+            if frame.ftype != proto.TYPE_REQ:
+                self.probe_reply(proto.TYPE_ERR, frame.seq,
+                                 {'error': self.auth.denied_text(sess)})
+                continue
+            try:
+                msg = minijson.loads(frame.payload)
+                op = msg.get('op')
+                args = msg.get('args') or {}
+            except Exception, e:
+                self.probe_reply(proto.TYPE_ERR, frame.seq, {'error': 'bad request'})
+                continue
+            if sess['authed'] or not self.auth_op(sess, frame.seq, op, args,
+                                                  self.probe_reply):
+                self.probe_reply(proto.TYPE_ERR, frame.seq,
+                                 {'error': 'another PC is connected; authenticate first'})
+            if self.probe is None:
+                return
+            if sess['authed'] and self.probe is p:
+                self.promote_probe()
+                promoted = 1
+        if not promoted and self.probe is p:
+            self.arm_probe_recv()
+        self.redraw()
+
+    def promote_probe(self):
+        p, self.probe = self.probe, None
+        self.log(u'authenticated client (%s) replaces the old one' % p['sess']['via'])
+        self.drop_client()
+        self.gen = p['gen']
+        self.conn = p['conn']
+        self.sess = p['sess']
+        self.parser = p['parser']
+        self.outq = p['outq']
+        self.sending = p['sending']
+        self.recv_pending = p['recv_pending']
+        self.saw_first_chunk = 1
+        self.send_ticks = 0
+        self.status = u'client connected (%s)' % self.sess['via']
+        self.pump()
+        self.arm_recv()
 
     def arm_recv(self):
         if self.exiting or self.conn is None or self.recv_pending:
@@ -448,6 +820,13 @@ class Bridge(object):
             self.drop_client()
 
     def on_recv(self, res, gen=None):
+        if self.probe is not None and gen == self.probe['gen']:
+            try:
+                self.probe_recv(res)
+            except:
+                self.log(u'probe crashed: %s' % trace_text())
+                self.drop_probe()
+            return
         if gen is not None and gen != getattr(self, 'gen', 0):
             return              # callback from a replaced connection
         self.recv_pending = 0
@@ -458,6 +837,7 @@ class Bridge(object):
             self.drop_client()
             return
         self.rx = self.rx + len(res)
+        self.auth.pool.stir(len(res))
         if not self.saw_first_chunk:
             self.saw_first_chunk = 1
             self.dbg(u'rx[%d] %s' % (len(res), proto.hexdump(res, 16)))
@@ -473,20 +853,30 @@ class Bridge(object):
         for frame in frames:
             if self.stream is None:
                 self.dbg(u'frame type=%d seq=%d len=%d' % (frame.ftype, frame.seq, len(frame.payload)))
-            # Exceptions escaping a socket callback vanish silently in PyS60,
-            # so catch and log everything here.
-            try:
-                self.handle_frame(frame)
-            except:
-                self.log(u'handle_frame crashed: %s' % trace_text())
-                try:
-                    self.send_err(frame.seq, 'server crashed, see phone log')
-                except:
-                    pass
+            self.handle_frame_safe(frame)
         self.redraw()
+
+    def handle_frame_safe(self, frame):
+        # Exceptions escaping a socket callback vanish silently in PyS60,
+        # so catch and log everything here.
+        try:
+            self.handle_frame(frame)
+        except:
+            self.log(u'handle_frame crashed: %s' % trace_text())
+            try:
+                self.send_err(frame.seq, 'server crashed, see phone log')
+            except:
+                pass
 
     def drop_client(self):
         self.stream_stop()
+        try:
+            self.tunnels.reset()
+        except:
+            self.log(u'tunnel reset failed: %s' % trace_text())
+        if self.sess is not None:
+            self.auth.end_session(self.sess)
+            self.sess = None
         conn, self.conn = self.conn, None
         self.outq = []
         self.sending = 0
@@ -539,6 +929,12 @@ class Bridge(object):
             self.on_sent((res,))
 
     def on_sent(self, res, gen=None):
+        if self.probe is not None and gen == self.probe['gen']:
+            try:
+                self.probe_sent(res)
+            except:
+                self.drop_probe()
+            return
         if gen is not None and gen != getattr(self, 'gen', 0):
             return              # callback from a replaced connection
         self.sending = 0
@@ -567,8 +963,21 @@ class Bridge(object):
             self.outq.pop(0)
         self.pump()
         self.stream_kick()
+        if len(self.outq) <= tunnel_mod.LINK_BUSY:
+            self.tunnels.kick()
 
     def handle_frame(self, frame):
+        sess = self.sess
+        if sess is None:
+            sess = self.sess = self.auth.session('tcp')
+        sess['frames'] = sess['frames'] + 1
+        if frame.ftype == proto.TYPE_CHAN or frame.ftype == proto.TYPE_ACK:
+            if sess['authed']:
+                self.tunnels.on_frame(frame)
+            return
+        if frame.ftype != proto.TYPE_REQ and not sess['authed']:
+            self.send_err(frame.seq, self.auth.denied_text(sess))
+            return
         if frame.ftype == proto.TYPE_DATA:
             try:
                 self.handlers.fs_write_chunk(frame.payload)
@@ -585,13 +994,29 @@ class Bridge(object):
         except Exception, e:
             self.send_err(frame.seq, 'bad request: %s' % str(e))
             return
+        if self.auth_op(sess, frame.seq, op, args, self.send_json):
+            self.last_op = u'%s' % op
+            return
         self.last_op = u'%s' % op
+        if op in tunnel_mod.Tunnels.OPS:
+            self.tunnels.request(frame.seq, op, args)
+            return
+        if op == 'events.subscribe':
+            args['_seq'] = frame.seq
         if op == 'screen.stream.stop':
             frames = 0
             if self.stream is not None:
                 frames = self.stream['frames']
             self.stream_stop()
             self.send_json(proto.TYPE_RES, frame.seq, {'ok': True, 'frames': frames})
+            return
+        if op == 'screen.stream.key':
+            # rgb565z: the client lost its framebuffer (or wants a fresh one):
+            # the next pushed frame is a keyframe.
+            if self.stream is not None:
+                self.stream['key'] = 1
+            self.send_json(proto.TYPE_RES, frame.seq,
+                           {'ok': True, 'streaming': self.stream is not None})
             return
         if self.stream is not None and op == 'screen.stream':
             self.send_err(frame.seq, 'a stream is already running')
@@ -613,8 +1038,9 @@ class Bridge(object):
         if op == 'screen.stream':
             self.stream = {'seq': frame.seq, 'quality': result['quality'],
                            'interval': result['interval_ms'] / 1000.0,
-                           'max': result['max_frames'], 'frames': 0}
-            self.log(u'stream start q=%d' % result['quality'])
+                           'max': result['max_frames'], 'frames': 0,
+                           'format': result.get('format', 'jpeg'), 'key': 1}
+            self.log(u'stream start %s q=%d' % (self.stream['format'], result['quality']))
             self.stream_kick()
             return
         if payload is not None:
@@ -637,6 +1063,9 @@ class Bridge(object):
     # the send queue is empty, so a slow link lowers the frame rate instead of
     # piling frames up in memory. Every stream frame is one DATA frame holding
     # a complete JPEG, carrying the seq of the screen.stream request.
+    # Format rgb565z (native capture_delta) sends only the changed bands as
+    # zlib'd RGB565, one or more DATA frames per screen update and nothing
+    # while the screen is unchanged (polled every STREAM_IDLE_S).
     def stream_kick(self):
         st = self.stream
         if (st is not None and st.has_key('sent_at') and not self.sending
@@ -659,7 +1088,13 @@ class Bridge(object):
             return
         t0 = time.clock()
         try:
-            data, w, h, q = self.handlers.encode_frame(st['quality'])
+            if st['format'] == 'rgb565z':
+                pieces = self.handlers.encode_delta(st['key'])
+                st['key'] = 0
+                q = st['quality']
+            else:
+                data, w, h, q = self.handlers.encode_frame(st['quality'])
+                pieces = [data]
         except Exception, e:
             # A capture can collide with another one ("Image object busy"
             # when a request runs during the encode): skip this frame and
@@ -680,13 +1115,29 @@ class Bridge(object):
             # sent after the stop reply.
             return
         t1 = time.clock()
+        if not pieces:
+            # rgb565z and nothing changed: look again shortly, send nothing.
+            # After ~0.3 s of a still screen poll less often (CPU, battery).
+            st['idle'] = st.get('idle', 0) + 1
+            st['idle_run'] = st.get('idle_run', 0) + 1
+            self.stream_armed = 1
+            delay = st['interval']
+            idle = STREAM_IDLE_S
+            if st['idle_run'] > 10:
+                idle = STREAM_IDLE_S * 4
+            if delay < idle:
+                delay = idle
+            self.stream_timer.after(delay, self.stream_push)
+            return
+        st['idle_run'] = 0
         st['t_enc'] = st.get('t_enc', 0.0) + (t1 - t0)
         st['t_cap'] = st.get('t_cap', 0.0) + getattr(self.handlers.platform, 'last_capture_s', 0.0)
-        st['bytes'] = st.get('bytes', 0) + len(data)
         st['sent_at'] = t1
         st['quality'] = q
         st['frames'] = st['frames'] + 1
-        self.send_raw(proto.pack(proto.TYPE_DATA, st['seq'], data))
+        for data in pieces:
+            st['bytes'] = st.get('bytes', 0) + len(data)
+            self.send_raw(proto.pack(proto.TYPE_DATA, st['seq'], data))
         if st['max'] and st['frames'] >= st['max']:
             self.stream_stop()
             self.send_json(proto.TYPE_RES, st['seq'],
@@ -698,10 +1149,15 @@ class Bridge(object):
         if self.stream is not None:
             st = self.stream
             n = st['frames'] or 1
-            self.log(u'stream stop after %d frames; per frame ms: capture %d, capture+encode %d, send %d; avg %d bytes' % (
-                st['frames'], int(st.get('t_cap', 0) * 1000 / n),
+            self.log(u'stream stop (%s) after %d frames (%d idle polls); per frame ms: capture %d, capture+encode %d, send %d; avg %d bytes' % (
+                st.get('format', 'jpeg'), st['frames'], st.get('idle', 0),
+                int(st.get('t_cap', 0) * 1000 / n),
                 int(st.get('t_enc', 0) * 1000 / n), int(st.get('t_send', 0) * 1000 / n),
                 st.get('bytes', 0) / n))
+            try:
+                self.handlers.stream_stopped()
+            except:
+                pass
         self.stream = None
         if self.stream_armed:
             self.stream_armed = 0
@@ -715,7 +1171,10 @@ class Bridge(object):
         if self.udp is None or not self.announce_on:
             return
         info = {'magic': 'symbiolink', 'proto': 1, 'port': self.port,
-                'name': 'symbiolink', 'model': self.model}
+                'name': 'symbiolink', 'model': self.model,
+                'id': self.auth.phone_id, 'auth': 1}
+        if self.bt_channel is not None:
+            info['bt'] = self.bt_channel
         try:
             self.raw(self.udp).sendto(minijson.dumps(info), 0,
                                       ('255.255.255.255', ANNOUNCE_PORT))
@@ -735,6 +1194,16 @@ class Bridge(object):
                 self.open_listener()
             return
         self.arm_accept()
+        self.arm_bt_accept()
+        if self.probe is not None and time.time() > self.probe['deadline']:
+            self.log(u'probe did not authenticate, dropped')
+            self.drop_probe()
+        p = self.auth.pairing
+        if p is not None and time.time() > p['expires']:
+            self.auth.pairing = None
+            self.on_pair_code(None)
+        elif self.pair_code and time.time() - self.pair_note_at > 20:
+            self.pair_note(self.pair_code)
         if self.conn is not None:
             # Keep the display on while a PC is connected: a key pressed while
             # the screen is off only wakes it and is lost.
@@ -849,6 +1318,7 @@ class Bridge(object):
         self.open_listener()
         self.open_announcer()
         self.start_usb()
+        self.open_bt()
         self.timer.after(TICK, self.on_tick)
         self.lock.wait()
         if self.quit_app:

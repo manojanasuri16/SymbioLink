@@ -11,6 +11,8 @@ TYPE_REQ = 0
 TYPE_RES = 1
 TYPE_DATA = 2
 TYPE_ERR = 3
+TYPE_CHAN = 4    # port forwarding bytes, seq = channel id (tunnel.py)
+TYPE_ACK = 5     # port forwarding credit, payload = decimal byte count
 
 # CRC32 (reflected, polynomial 0xEDB88320) with the state held as two 16-bit
 # halves instead of one 32-bit number.

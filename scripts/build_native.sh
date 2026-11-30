@@ -91,5 +91,13 @@ OUT="$EPOCROOT/epoc32/release/gcce/urel/symbiolink_rscfix.exe"
 [ -f "$OUT" ] || { echo "build failed: $OUT missing" >&2; exit 1; }
 cp "$OUT" "$ROOT/phone/native/out/symbiolink_rscfix.exe"
 echo "built phone/native/out/symbiolink_rscfix.exe"
+# symbiolinkd.exe: the background server (core ops in C++, UID 0xE7A3D5FB).
+cd "$ROOT/phone/native/symbiolinkd/group"
+bldmake bldfiles >/dev/null
+abld build gcce urel
+OUT="$EPOCROOT/epoc32/release/gcce/urel/symbiolinkd.exe"
+[ -f "$OUT" ] || { echo "build failed: $OUT missing" >&2; exit 1; }
+cp "$OUT" "$ROOT/phone/native/out/symbiolinkd.exe"
+echo "built phone/native/out/symbiolinkd.exe"
 ls -l "$ROOT/phone/native/out/_symbiolink.pyd" "$ROOT/phone/native/out/symbiolink_usb.exe" \
-    "$ROOT/phone/native/out/symbiolink_updater.exe"
+    "$ROOT/phone/native/out/symbiolink_updater.exe" "$ROOT/phone/native/out/symbiolinkd.exe"

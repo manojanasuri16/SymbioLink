@@ -9,13 +9,16 @@
 //  1. single instance (global mutex)
 //  2. waits up to 30 s (polling every 500 ms) for every process with SID
 //     0xE7A3D601 (the app) and 0xE7A3D5F8 (symbiolink_usb.exe relay) to exit,
-//     then kills what is left (RProcess::Kill, needs PowerMgmt)
+//     then kills what is left (RProcess::Kill, needs PowerMgmt). The
+//     background server symbiolinkd.exe (0xE7A3D5FB, part of the app's
+//     package) is killed at once: it never exits on its own.
 //  3. checks the SIS does not contain the updater's own package 0xE7A3D5F9
 //     (an embedded copy makes the installer close this exe mid-install:
 //     the 0.5.1 failure), then silent install (common/swisilent.cpp) with
 //     kill-app NOT allowed (the app and relay are already gone)
 //  4. always starts the app again (RApaLsSession::StartApp by UID, fallback
-//     RProcess::Create of SymbioLink_0xe7a3d601.exe), then exits
+//     RProcess::Create of SymbioLink_0xe7a3d601.exe) and symbiolinkd.exe
+//     (it waits while the app runs), then exits
 //
 // Log: E:\symbiolink_updater_log.txt, else C:\Data\symbiolink_updater_log.txt.
 // UID3 0xE7A3D5F9 (UIDS.md); its SIS package has the same UID.
@@ -36,6 +39,8 @@ _LIT8(KVersion, "symbiolink_updater 0.5.3");
 
 const TUint KAppSid = 0xE7A3D601;
 const TUint KRelaySid = 0xE7A3D5F8;
+const TUint KDaemonSid = 0xE7A3D5FB;
+_LIT(KDaemonExe, "symbiolinkd.exe");
 const TUint KUpdaterUid = 0xE7A3D5F9;
 const TInt KPollUs = 500000;
 const TInt KWaitPolls = 60;         // 60 x 500 ms = 30 s
@@ -110,6 +115,7 @@ static TInt CountProcs(TUint aSid, TBool aKill)
 
 static void WaitForExit()
 {
+    CountProcs(KDaemonSid, ETrue);
     for (TInt i = 0; i < KWaitPolls; i++) {
         TInt a = CountProcs(KAppSid, EFalse);
         TInt r = CountProcs(KRelaySid, EFalse);
@@ -333,6 +339,12 @@ static void MainL()
     Log(_L8("install result %d"), res);
 
     StartApp(uid);
+    {
+        RProcess d;
+        TInt de = d.Create(KDaemonExe, KNullDesC);
+        if (de == KErrNone) { d.Resume(); d.Close(); }
+        Log(_L8("start symbiolinkd -> %d"), de);
+    }
     Log(_L8("updater done"));
     CleanupStack::PopAndDestroy(cmdBuf);
     CleanupStack::PopAndDestroy(&mutex);

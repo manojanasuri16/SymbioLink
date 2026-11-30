@@ -5,6 +5,10 @@
  *   capture(image)       -> 0 or a negative Symbian error code
  *                           Copies the whole screen into a PyS60
  *                           graphics.Image (the CFbsBitmap behind it).
+ *   capture_delta(full=0, level=1) -> list of rgb565z payloads ([] = no
+ *                           change) or a negative Symbian error; see the
+ *                           "delta stream" section. delta_free() drops its
+ *                           buffers.
  *   device_facts()       -> dict: display_w, display_h, machine_uid, ram_free,
  *                           screen_mode, capabilities (list of names)
  *   capabilities()       -> tuple of capability names this process actually holds
@@ -38,6 +42,8 @@
  *                           Another process needs PowerMgmt.
  *   uptime_s()           -> seconds since boot (User::NTickCount x
  *                           HAL ENanoTickPeriod), for the boot-start check.
+ *   clip_get() / clip_set(text) -> the system clipboard's plain text
+ *                           (CClipboard + CPlainText over RFs, 0.6.x).
  *
  * Why native: PyS60 can screenshot (graphics.screenshot()) but gives no control
  * over the pixel format or the cost, and it cannot report capabilities at all.
@@ -61,6 +67,9 @@
 #include <apgcli.h>
 #include <apacmdln.h>
 #include <apaid.h>
+#include <f32file.h>
+#include <baclipb.h>
+#include <txtetext.h>
 #include "swisilent.h"
 
 #include "Python.h"
@@ -169,6 +178,287 @@ static TInt DoSendChar(TInt aCode)
     gWs.SimulateKeyEvent(key);
     gWs.Flush();
     return KErrNone;
+}
+
+/* ------------------------------------------------- delta stream (rgb565z)
+ *
+ * capture_delta(full=0, level=1) -> list of payload strings, or a negative
+ * Symbian error (int). [] means "nothing changed since the last call".
+ *
+ * The screen is copied into an EColor64K bitmap owned here, the pixels are
+ * copied out under LockHeap (so the font/bitmap server heap is held for a
+ * memcpy only), then compared with the previous frame in 16-row bands. Each
+ * run of changed bands becomes one rectangle: the union of the changed column
+ * spans, raw RGB565 little-endian, zlib-compressed (ezlib, one z_stream kept
+ * across calls). Rectangles are packed into payloads of at most 65536 bytes
+ * (one SL/1 DATA frame each). Layout (little-endian), see docs/PROTOCOL.md:
+ *
+ *   payload: u8 'Z', u8 flags (1 keyframe, 2 last piece of the frame),
+ *            u16 frame number, u16 screen w, u16 screen h, u16 rect count,
+ *            u16 piece index, then rect count x
+ *   rect:    u16 x, u16 y, u16 w, u16 h, u32 zlen, zlen bytes zlib data
+ *
+ * A keyframe (full=1, the first call, or a screen size change) sends every
+ * band at full width. delta_free() releases the buffers (stream stopped).
+ */
+
+#include <zlib.h>
+
+const TInt KBandRows = 16;
+const TInt KMaxRectRaw = 32768;           // raw bytes per rect (<= 64 rows x 240)
+const TInt KMaxPayload = 65536;           // SL/1 MAX_PAYLOAD
+const TInt KPieceHead = 12;
+const TInt KRectHead = 12;
+
+static CFbsBitmap* gDBmp = NULL;
+static TUint8* gDCur = NULL;              // this frame, packed rows (w*2)
+static TUint8* gDPrev = NULL;             // previous frame
+static TUint8* gDRect = NULL;             // one rect, contiguous rows
+static TUint8* gDZ = NULL;                // deflate output for one rect
+static TUint8* gDPay = NULL;              // payload being packed
+static TInt gDZCap = 0;
+static TInt gDW = 0, gDH = 0;
+static TBool gDHavePrev = EFalse;
+static TUint gDFrame = 0;
+static z_stream gDStream;
+static TInt gDLevel = -1;                 // -1: z_stream not initialised
+
+static void DeltaFree()
+{
+    delete gDBmp; gDBmp = NULL;
+    User::Free(gDCur); gDCur = NULL;
+    User::Free(gDPrev); gDPrev = NULL;
+    User::Free(gDRect); gDRect = NULL;
+    User::Free(gDZ); gDZ = NULL;
+    User::Free(gDPay); gDPay = NULL;
+    if (gDLevel >= 0) { deflateEnd(&gDStream); gDLevel = -1; }
+    gDW = gDH = 0;
+    gDHavePrev = EFalse;
+}
+
+static TInt DeltaSetup(TSize aSize, TInt aLevel)
+{
+    if (!gDBmp || aSize.iWidth != gDW || aSize.iHeight != gDH) {
+        DeltaFree();
+        if (aSize.iWidth <= 0 || aSize.iHeight <= 0 || aSize.iWidth > 2048
+                || aSize.iHeight > 2048)
+            return KErrArgument;
+        gDBmp = new CFbsBitmap;
+        if (!gDBmp) return KErrNoMemory;
+        TInt e = gDBmp->Create(aSize, EColor64K);
+        if (e != KErrNone) { DeltaFree(); return e; }
+        TInt frame = aSize.iWidth * aSize.iHeight * 2;
+        TInt rawMax = aSize.iWidth * 2 * KBandRows;   // one band always fits
+        if (rawMax < KMaxRectRaw) rawMax = KMaxRectRaw;
+        gDZCap = rawMax + rawMax / 8 + 256;            // zlib 1.1.3: no deflateBound
+        gDCur = (TUint8*)User::Alloc(frame);
+        gDPrev = (TUint8*)User::Alloc(frame);
+        gDRect = (TUint8*)User::Alloc(rawMax);
+        gDZ = (TUint8*)User::Alloc(gDZCap);
+        gDPay = (TUint8*)User::Alloc(KMaxPayload);
+        if (!gDCur || !gDPrev || !gDRect || !gDZ || !gDPay) { DeltaFree(); return KErrNoMemory; }
+        gDW = aSize.iWidth;
+        gDH = aSize.iHeight;
+        gDHavePrev = EFalse;
+    }
+    if (gDLevel != aLevel) {
+        if (gDLevel >= 0) { deflateEnd(&gDStream); gDLevel = -1; }
+        Mem::FillZ(&gDStream, sizeof(gDStream));
+        if (deflateInit2(&gDStream, aLevel, Z_DEFLATED, 15, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+            return KErrNoMemory;
+        gDLevel = aLevel;
+    }
+    return KErrNone;
+}
+
+static inline void Put16(TUint8* p, TUint v) { p[0] = (TUint8)(v & 0xFF); p[1] = (TUint8)((v >> 8) & 0xFF); }
+static inline void Put32(TUint8* p, TUint v) { Put16(p, v & 0xFFFF); Put16(p + 2, (v >> 16) & 0xFFFF); }
+
+/* Column span [aX0, aX1] that differs in rows [aY, aY+aRows); EFalse if none. */
+static TBool BandSpan(TInt aY, TInt aRows, TInt& aX0, TInt& aX1)
+{
+    TInt rowBytes = gDW * 2;
+    TInt x0 = gDW, x1 = -1;
+    for (TInt y = aY; y < aY + aRows; y++) {
+        const TUint8* c8 = gDCur + y * rowBytes;
+        const TUint8* p8 = gDPrev + y * rowBytes;
+        if (Mem::Compare(c8, rowBytes, p8, rowBytes) == 0) continue;
+        const TUint16* c = (const TUint16*)c8;
+        const TUint16* p = (const TUint16*)p8;
+        TInt l = 0;
+        while (l < x0 && c[l] == p[l]) l++;
+        if (l < x0) x0 = l;
+        TInt r = gDW - 1;
+        while (r > x1 && c[r] == p[r]) r--;
+        if (r > x1) x1 = r;
+    }
+    if (x1 < 0) return EFalse;
+    aX0 = x0;
+    aX1 = x1;
+    return ETrue;
+}
+
+class TDeltaPacker
+{
+public:
+    TDeltaPacker(PyObject* aList, TUint aFrame, TBool aKey)
+        : iList(aList), iFrame(aFrame), iKey(aKey), iLen(0), iRects(0), iPiece(0) {}
+
+    void Begin()
+    {
+        iLen = KPieceHead;
+        iRects = 0;
+    }
+
+    /* Finish the current payload as a Python string. -1 on a Python error. */
+    TInt Flush(TBool aLast)
+    {
+        TUint8* p = gDPay;
+        p[0] = 'Z';
+        p[1] = (TUint8)((iKey ? 1 : 0) | (aLast ? 2 : 0));
+        Put16(p + 2, iFrame & 0xFFFF);
+        Put16(p + 4, gDW);
+        Put16(p + 6, gDH);
+        Put16(p + 8, iRects);
+        Put16(p + 10, iPiece);
+        PyObject* s = PyString_FromStringAndSize((const char*)gDPay, iLen);
+        if (!s) return -1;
+        TInt e = PyList_Append(iList, s);
+        Py_DECREF(s);
+        if (e != 0) return -1;
+        iPiece++;
+        Begin();
+        return 0;
+    }
+
+    /* Compress one rect and add it; flushes first when it would not fit.
+       Returns 0, -1 (Python error) or a Symbian error. */
+    TInt Add(TInt aX, TInt aY, TInt aW, TInt aH)
+    {
+        TInt rowBytes = aW * 2;
+        TInt raw = rowBytes * aH;
+        for (TInt y = 0; y < aH; y++)
+            Mem::Copy(gDRect + y * rowBytes, gDCur + (aY + y) * gDW * 2 + aX * 2, rowBytes);
+        if (deflateReset(&gDStream) != Z_OK) return KErrGeneral;
+        gDStream.next_in = (Bytef*)gDRect;
+        gDStream.avail_in = (uInt)raw;
+        gDStream.next_out = (Bytef*)gDZ;
+        gDStream.avail_out = (uInt)gDZCap;
+        int zr = deflate(&gDStream, Z_FINISH);
+        if (zr != Z_STREAM_END) return KErrOverflow;
+        TInt zlen = gDZCap - (TInt)gDStream.avail_out;
+        if (KPieceHead + KRectHead + zlen > KMaxPayload) return KErrOverflow;
+        if (iLen + KRectHead + zlen > KMaxPayload) {
+            if (Flush(EFalse) != 0) return -1;
+        }
+        TUint8* p = gDPay + iLen;
+        Put16(p, aX); Put16(p + 2, aY); Put16(p + 4, aW); Put16(p + 6, aH);
+        Put32(p + 8, (TUint)zlen);
+        Mem::Copy(p + KRectHead, gDZ, zlen);
+        iLen += KRectHead + zlen;
+        iRects++;
+        return 0;
+    }
+
+private:
+    PyObject* iList;
+    TUint iFrame;
+    TBool iKey;
+    TInt iLen;
+    TInt iRects;
+    TInt iPiece;
+};
+
+/* Copies the screen into gDCur. */
+static TInt DeltaGrab(TInt aLevel)
+{
+    TInt e = OpenScreen();
+    if (e != KErrNone) return e;
+    TSize size = gScreen->SizeInPixels();
+    e = DeltaSetup(size, aLevel);
+    if (e != KErrNone) return e;
+    e = gScreen->CopyScreenToBitmap(gDBmp);
+    if (e != KErrNone) return e;
+    TInt stride = CFbsBitmap::ScanLineLength(gDW, EColor64K);
+    TInt rowBytes = gDW * 2;
+    gDBmp->LockHeap();
+    const TUint8* src = (const TUint8*)gDBmp->DataAddress();
+    if (stride == rowBytes) {
+        Mem::Copy(gDCur, src, rowBytes * gDH);
+    } else {
+        for (TInt y = 0; y < gDH; y++)
+            Mem::Copy(gDCur + y * rowBytes, src + y * stride, rowBytes);
+    }
+    gDBmp->UnlockHeap();
+    return KErrNone;
+}
+
+static PyObject* sl_capture_delta(PyObject*, PyObject* args)
+{
+    int full = 0, level = 1;
+    if (!PyArg_ParseTuple(args, "|ii", &full, &level)) return NULL;
+    if (level < 1 || level > 9) level = 1;
+
+    TInt e = KErrGeneral;
+    CTrapCleanup* tc = CTrapCleanup::New();
+    TRAPD(trapped, e = DeltaGrab(level));
+    delete tc;
+    if (trapped != KErrNone) e = trapped;
+    if (e != KErrNone) return Py_BuildValue("i", (int)e);
+
+    TBool key = full || !gDHavePrev;
+    PyObject* out = PyList_New(0);
+    if (!out) return NULL;
+    TDeltaPacker pack(out, gDFrame + 1, key);
+    pack.Begin();
+    TInt runY = -1, runRows = 0, runX0 = 0, runX1 = 0, rects = 0;
+    TInt res = 0;
+    for (TInt y = 0; y < gDH && res == 0; y += KBandRows) {
+        TInt rows = gDH - y;
+        if (rows > KBandRows) rows = KBandRows;
+        TInt x0 = 0, x1 = gDW - 1;
+        TBool changed = key ? ETrue : BandSpan(y, rows, x0, x1);
+        if (changed && runY >= 0) {
+            TInt ux0 = x0 < runX0 ? x0 : runX0;
+            TInt ux1 = x1 > runX1 ? x1 : runX1;
+            if ((ux1 - ux0 + 1) * 2 * (runRows + rows) <= KMaxRectRaw) {
+                runX0 = ux0; runX1 = ux1; runRows += rows;
+                continue;
+            }
+        }
+        if (runY >= 0) {
+            res = pack.Add(runX0, runY, runX1 - runX0 + 1, runRows);
+            rects++;
+            runY = -1;
+        }
+        if (changed) {
+            runY = y; runRows = rows; runX0 = x0; runX1 = x1;
+        }
+    }
+    if (res == 0 && runY >= 0) {
+        res = pack.Add(runX0, runY, runX1 - runX0 + 1, runRows);
+        rects++;
+    }
+    if (res == 0 && rects > 0) res = pack.Flush(ETrue);
+    if (res != 0) {
+        Py_DECREF(out);
+        if (res == -1) return NULL;
+        gDHavePrev = EFalse;          // next call is a keyframe again
+        return Py_BuildValue("i", (int)res);
+    }
+    if (rects > 0) {
+        gDFrame++;
+        TUint8* t = gDPrev; gDPrev = gDCur; gDCur = t;
+        gDHavePrev = ETrue;
+    }
+    return out;
+}
+
+static PyObject* sl_delta_free(PyObject*, PyObject*)
+{
+    DeltaFree();
+    Py_INCREF(Py_None);
+    return Py_None;
 }
 
 /* ----------------------------------------------------------- python API */
@@ -564,7 +854,107 @@ static PyObject* sl_uptime_s(PyObject*, PyObject*)
     return Py_BuildValue("i", (int)(us / 1000000));
 }
 
+/* ------------------------------------------------------------- clipboard
+ *
+ * clip_get()     -> unicode text, or a negative Symbian error (int)
+ * clip_set(text) -> 0 or a negative Symbian error
+ *
+ * The system clipboard is a file store (CClipboard, bafl) read and written
+ * through RFs; plain text goes in as a CPlainText stream
+ * (KClipboardUidTypePlainText), the same as every S60 editor's Copy/Paste.
+ * An empty clipboard (no file, or no plain text in it) reads as u"".
+ * Paragraph delimiters (U+2029) / line breaks (U+2028) become "\n" on the
+ * way out and "\n" becomes U+2029 on the way in. No capability is needed.
+ */
+const TInt KClipMax = 65536;
+
+static TInt DoClipGet(HBufC*& aOut)
+{
+    aOut = NULL;
+    RFs fs;
+    TInt e = fs.Connect();
+    if (e != KErrNone) return e;
+    TRAP(e, {
+        CClipboard* cb = CClipboard::NewForReadingLC(fs);
+        CPlainText* text = CPlainText::NewL();
+        CleanupStack::PushL(text);
+        text->PasteFromStoreL(cb->Store(), cb->StreamDictionary(), 0);
+        TInt len = text->DocumentLength();
+        if (len > KClipMax) len = KClipMax;
+        aOut = HBufC::NewL(len > 0 ? len : 1);
+        TPtr p = aOut->Des();
+        if (len > 0) text->Extract(p, 0, len);
+        CleanupStack::PopAndDestroy(2, cb);
+    });
+    fs.Close();
+    if (e == KErrNotFound || e == KErrPathNotFound || e == KErrEof) {
+        delete aOut;
+        aOut = HBufC::New(1);
+        return aOut ? KErrNone : KErrNoMemory;
+    }
+    if (e != KErrNone) { delete aOut; aOut = NULL; }
+    return e;
+}
+
+static TInt DoClipSet(const TDesC& aText)
+{
+    RFs fs;
+    TInt e = fs.Connect();
+    if (e != KErrNone) return e;
+    TRAP(e, {
+        HBufC* buf = aText.AllocLC();
+        TPtr p = buf->Des();
+        for (TInt i = 0; i < p.Length(); i++)
+            if (p[i] == '\n') p[i] = CEditableText::EParagraphDelimiter;
+        CClipboard* cb = CClipboard::NewForWritingLC(fs);
+        CPlainText* text = CPlainText::NewL();
+        CleanupStack::PushL(text);
+        text->InsertL(0, *buf);
+        text->CopyToStoreL(cb->Store(), cb->StreamDictionary(), 0, text->DocumentLength());
+        cb->CommitL();
+        CleanupStack::PopAndDestroy(3, buf);
+    });
+    fs.Close();
+    return e;
+}
+
+static PyObject* sl_clip_get(PyObject*, PyObject*)
+{
+    HBufC* out = NULL;
+    TInt e = KErrGeneral;
+    CTrapCleanup* tc = CTrapCleanup::New();
+    TRAPD(trapped, e = DoClipGet(out));
+    delete tc;
+    if (trapped != KErrNone) { delete out; out = NULL; e = trapped; }
+    if (e != KErrNone || !out) { delete out; return Py_BuildValue("i", (int)e); }
+    TPtr p = out->Des();
+    for (TInt i = 0; i < p.Length(); i++) {
+        TUint c = p[i];
+        if (c == 0x2029 || c == 0x2028) p[i] = '\n';
+    }
+    PyObject* res = ToUnicode(*out);
+    delete out;
+    return res;
+}
+
+static PyObject* sl_clip_set(PyObject*, PyObject* args)
+{
+    Py_UNICODE* text = NULL;
+    int len = 0;
+    if (!PyArg_ParseTuple(args, "u#", &text, &len)) return NULL;
+    if (len < 0 || len > KClipMax) return Py_BuildValue("i", (int)KErrTooBig);
+    TPtrC t((const TUint16*)text, len);
+    TInt e = KErrGeneral;
+    CTrapCleanup* tc = CTrapCleanup::New();
+    TRAPD(trapped, e = DoClipSet(t));
+    delete tc;
+    if (trapped != KErrNone) e = trapped;
+    return Py_BuildValue("i", (int)e);
+}
+
 static const PyMethodDef sl_methods[] = {
+    {"clip_get",      (PyCFunction)sl_clip_get,      METH_VARARGS, NULL},
+    {"clip_set",      (PyCFunction)sl_clip_set,      METH_VARARGS, NULL},
     {"install",       (PyCFunction)sl_install,       METH_VARARGS, NULL},
     {"uninstall",     (PyCFunction)sl_uninstall,     METH_VARARGS, NULL},
     {"apps",          (PyCFunction)sl_apps,          METH_VARARGS, NULL},
@@ -576,6 +966,8 @@ static const PyMethodDef sl_methods[] = {
     {"crc32",         (PyCFunction)sl_crc32,         METH_VARARGS, NULL},
     {"screen_size",   (PyCFunction)sl_screen_size,   METH_VARARGS, NULL},
     {"capture",       (PyCFunction)sl_capture,       METH_VARARGS, NULL},
+    {"capture_delta", (PyCFunction)sl_capture_delta, METH_VARARGS, NULL},
+    {"delta_free",    (PyCFunction)sl_delta_free,    METH_VARARGS, NULL},
     {"capabilities",  (PyCFunction)sl_capabilities,  METH_VARARGS, NULL},
     {"device_facts",  (PyCFunction)sl_device_facts,  METH_VARARGS, NULL},
     {"inject_key",    (PyCFunction)sl_inject_key,    METH_VARARGS, NULL},

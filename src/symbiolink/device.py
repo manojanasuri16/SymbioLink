@@ -5,8 +5,10 @@ import os
 import struct
 import zlib
 
+from . import auth as auth_mod
 from . import proto
-from .transport import SerialTransport, TcpTransport, find_usb_ports
+from .transport import (BtTransport, SerialTransport, TcpTransport, UsbLibTransport,
+                        find_usb_ports)
 
 PROTO_VERSION = 1
 
@@ -66,9 +68,37 @@ class Device:
         return bytes(out)
 
     # -------------------------------------------------------------------- verbs
-    def hello(self, client="symdb"):
-        info = self.request("hello", client=client, proto=PROTO_VERSION)
+    def hello(self, client="symdb", pc_id=None):
+        args = {"client": client, "proto": PROTO_VERSION, "hello": auth_mod.HELLO_VERSION}
+        if pc_id:
+            args["pc_id"] = pc_id
+        info = self.request("hello", **args)
         self.hello_info = info
+        return info
+
+    @property
+    def auth_info(self):
+        """The phone's `auth` object from hello ({} for servers before 0.6)."""
+        return (self.hello_info or {}).get("auth") or {}
+
+    @property
+    def phone_id(self):
+        return self.auth_info.get("phone_id")
+
+    def handshake(self, client="symdb", store=None, authenticate=True):
+        """hello, then the challenge-response when the phone asks for it.
+
+        Raises auth.NotPaired when this PC has no key for the phone."""
+        store = store or auth_mod.KeyStore()
+        pc_id = store.data.get("pc_id")
+        info = self.hello(client, pc_id)
+        state = self.auth_info.get("state")
+        if state == "required" and authenticate:
+            auth_mod.authenticate(self, store, self.auth_info)
+            info = self.hello(client, pc_id)
+        if self.phone_id:
+            store.note(self.phone_id, model=(info.get("device") or {}).get("model"),
+                       last=getattr(self.transport, "spec", None))
         return info
 
     def caps(self):
@@ -244,17 +274,64 @@ def is_usb_spec(host):
     return host == "usb" or (host or "").startswith("usb:")
 
 
-def connect(host, port, timeout=8.0, hello=True):
-    """host is an IP/hostname, or "usb" / "usb:/dev/ttyACMn" for the cable."""
-    if is_usb_spec(host):
-        return connect_usb(host[4:] or None, timeout, hello)
-    device = Device(TcpTransport(host, port, timeout).open())
+def is_usblib_spec(host):
+    return host == "usblib" or (host or "").startswith("usblib:")
+
+
+def is_bt_spec(host):
+    return (host or "").startswith("bt:")
+
+
+def is_id_spec(host):
+    return (host or "").startswith("id:")
+
+
+def _finish(device, hello, store, spec):
+    device.transport.spec = spec
     if hello:
-        device.hello()
+        try:
+            device.handshake(store=store)
+        except BaseException:
+            device.close()
+            raise
     return device
 
 
-def connect_usb(path=None, timeout=8.0, hello=True, probe_timeout=3.0):
+def connect(host, port=0, timeout=8.0, hello=True, store=None, authenticate=True):
+    """Open a phone. host is one of
+
+    - an IP address or hostname (Wi-Fi, ``port`` = 47020 by default)
+    - ``usb`` / ``usb:/dev/ttyACMn``: the cable through the Linux serial driver
+    - ``usblib`` / ``usblib:BUS-ADDR``: the cable through libusb (pyusb), for
+      Windows/macOS or Linux without the udev rule
+    - ``bt:AA:BB:CC:DD:EE:FF[/CH]``: Bluetooth RFCOMM
+    - ``id:<phone id>``: whichever transport finds the phone with that id
+
+    With hello (default) the connection is authenticated when the phone
+    requires it (pairing, see auth.py).
+    """
+    if is_id_spec(host):
+        from .targets import resolve_id
+        host, port = resolve_id(host[3:], timeout=timeout)
+    if is_usb_spec(host):
+        return connect_usb(host[4:] or None, timeout, hello, store=store)
+    if is_usblib_spec(host):
+        t = UsbLibTransport(host[7:] or None, timeout).open()
+        return _finish(Device(t), hello, store, host)
+    if is_bt_spec(host):
+        t = BtTransport.from_spec(host, timeout).open()
+        return _finish(Device(t), hello, store, "bt:%s/%d" % (t.addr, t.channel))
+    if ":" in (host or "") and not port:
+        host, _, p = host.rpartition(":")
+        port = int(p)
+    device = Device(TcpTransport(host, port or DEFAULT_TCP_PORT, timeout).open())
+    return _finish(device, hello, store, "%s:%d" % (host, port or DEFAULT_TCP_PORT))
+
+
+DEFAULT_TCP_PORT = 47020
+
+
+def connect_usb(path=None, timeout=8.0, hello=True, probe_timeout=3.0, store=None):
     """Open the USB cable transport.
 
     With no path, every Nokia /dev/ttyACM* is tried with a short ``hello``
@@ -268,7 +345,8 @@ def connect_usb(path=None, timeout=8.0, hello=True, probe_timeout=3.0):
         if not candidates:
             raise OSError("no Nokia USB serial port (/dev/ttyACM* with idVendor "
                           "0421): plug the cable in, pick 'PC Suite' mode on "
-                          "the phone and start SymbioLink")
+                          "the phone and start SymbioLink (Linux needs "
+                          "'symdb setup-udev'; elsewhere use -s usblib)")
     errors = []
     for dev in candidates:
         t = SerialTransport(dev, probe_timeout if (hello and len(candidates) > 1) else timeout)
@@ -279,17 +357,27 @@ def connect_usb(path=None, timeout=8.0, hello=True, probe_timeout=3.0):
         except OSError as exc:
             errors.append("%s: %s" % (dev, exc))
             continue
+        t.spec = "usb:" + dev
         device = Device(t)
         if not hello:
             t.settimeout(timeout)
             return device
         try:
             device.hello()
+        except RemoteError:
+            # the SymbioLink server answered (e.g. an old-client refusal)
+            t.close()
+            raise
         except Exception as exc:  # a modem ACM port may echo or babble
             errors.append("%s: no answer (%s)" % (dev, exc or type(exc).__name__))
             t.close()
             continue
         t.settimeout(timeout)
+        try:
+            device.handshake(store=store)
+        except BaseException:
+            t.close()
+            raise
         return device
     raise OSError("no SymbioLink answer over USB: " + "; ".join(errors))
 

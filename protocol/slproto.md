@@ -29,6 +29,12 @@ whether a `DATA` payload follows a response.
 | 1 | `RES` | JSON result object |
 | 2 | `DATA` | raw bytes belonging to the command with that sequence |
 | 3 | `ERR` | JSON `{"error": "..."}` |
+| 4 | `CHAN` | 0.6 port forwarding: seq = channel id, payload = raw bytes of that channel; empty payload = close |
+| 5 | `ACK` | 0.6 port forwarding: seq = channel id, payload = ASCII decimal count of bytes written to the local socket (flow-control credit) |
+
+A server before 0.6 answers `CHAN`/`ACK` with `ERR "unexpected frame type"`;
+clients check `caps.forward` first. Neither type is accepted before the
+connection is authenticated (docs/PROTOCOL.md, *Pairing and security*).
 
 ## Rules
 
@@ -48,8 +54,13 @@ every ~5 s:
 
 ```json
 {"magic": "symbiolink", "proto": 1, "port": 47020,
- "name": "symbiolink", "model": "Nokia N79"}
+ "name": "symbiolink", "model": "Nokia N79",
+ "id": "3f2a9c0d11e4b7a8", "auth": 1, "bt": 3}
 ```
+
+`id` (0.6) is the phone id (`symdb -s <id>`, also in `hello.auth.phone_id`),
+`auth` says the server requires pairing, `bt` is the RFCOMM channel when the
+Bluetooth transport is on. None of them is secret.
 
 The PC takes the phone's address from the datagram source. This direction is
 forced by PyS60: `accept()` cannot report a peer address, so the phone cannot

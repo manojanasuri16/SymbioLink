@@ -96,7 +96,12 @@ uv run symcast --fake        # a simulated phone, no hardware needed
 ## adb commands and their symdb equivalents
 
 Connect once (`symdb connect ...`) and the phone is remembered; `-s DEVICE`
-picks one per command (`-s 192.168.1.20`, `-s usb`, `-s usb:/dev/ttyACM1`).
+picks one per command (`-s 192.168.1.20`, `-s usb`, `-s usb:/dev/ttyACM1`,
+`-s usblib`, `-s bt:00:1D:FD:8A:AD:44`, or the phone id `symdb devices` shows).
+
+**0.6: pair first.** A 0.6 phone app only obeys PCs it is paired with (USB
+through the relay is trusted). Run `symdb pair` once and type the 6-digit
+code the phone shows; see *Pairing and security*.
 
 The 0.5.0 rows (install, uninstall, pm list, start, ps, kill, logcat, reboot,
 wait-for-device, bootstart) **need a developer-unlocked (Open4All) phone**: since 0.5.0 the
@@ -106,9 +111,16 @@ against the fake phone; hardware test pending (docs/CHECKLIST.md).
 
 | adb (Android) | symdb (Symbian) | Notes |
 |---|---|---|
-| `adb devices` | `symdb devices --discover` | phones announcing on the LAN (UDP 47021) |
+| `adb devices` | `symdb devices [--bt]` | every phone on USB, Wi-Fi (UDP 47021 announcements) and with `--bt` Bluetooth, with its id and pairing state; `--discover` = only the Wi-Fi list |
+| `adb -s SERIAL ...` | `symdb -s SPEC ...` | `host[:port]`, `usb[:/dev/ttyACMn]`, `usblib[:BUS-ADDR]`, `bt:MAC[/CH]`, or a phone id (16 hex) |
 | `adb connect 192.168.1.20` | `symdb connect 192.168.1.20` | Wi-Fi, TCP 47020 |
 | *(adb over USB)* | `symdb connect --usb` | PC Suite mode; auto-detects `/dev/ttyACM*` |
+| *(adb over USB, no driver)* | `symdb connect --usblib` | the cable through libusb (`pip install 'symbiolink[usb]'`), for Windows/macOS; untested there |
+| *(Bluetooth)* | `symdb connect bt:00:1D:FD:8A:AD:44` | RFCOMM, after Options > Bluetooth > On in the app |
+| *(adb key authorization)* | `symdb pair`, `symdb unpair [--all]`, `symdb paired` | 6-digit code shown on the phone; keys in `~/.config/symbiolink/keys.json` |
+| `adb forward tcp:8000 tcp:80` | `symdb forward tcp:8000 HOST:80` | PC port -> phone -> HOST:80 (`127.0.0.1` = the phone itself); runs until Ctrl+C |
+| `adb reverse tcp:8000 tcp:8000` | `symdb reverse tcp:8000 tcp:127.0.0.1:8000` | phone `127.0.0.1:8000` -> PC; runs until Ctrl+C |
+| *(phone uses the PC's internet)* | `symdb reverse --proxy [8080]` | HTTP/HTTPS proxy for phone apps at `127.0.0.1:8080`; see *Internet through the PC* |
 | `adb disconnect` | `symdb disconnect` | forget the remembered phone |
 | `adb push photo.jpg /sdcard/` | `symdb push photo.jpg 'E:\Images\'` | Symbian paths: `C:` phone memory, `E:` memory card |
 | `adb pull /sdcard/file.txt .` | `symdb pull 'E:\file.txt' .` | |
@@ -126,7 +138,16 @@ against the fake phone; hardware test pending (docs/CHECKLIST.md).
 | `adb shell am start -n ...` | `symdb shell start <uid\|name>` (or `shell am start`) | `RApaLsSession::StartApp` |
 | `adb shell ps` | `symdb shell ps` | SID, priority, state, full process name (`*` = SymbioLink) |
 | `adb shell kill` / `am force-stop` | `symdb shell kill <uid\|name\|exe\|caption> [--force]` | `RProcess::Kill` (name matches the process, the exe file name such as `Calcsoft.exe` or the app caption); refuses SymbioLink itself and core system processes unless `--force`. **Needs a developer-unlocked phone** (PowerMgmt) |
-| `adb logcat` | `symdb logcat PATH [-f] [--from-start]`, `symdb logcat --list` | tails any log file (0.5 s poll); `--list` shows `*_log.txt` on `E:\` and `C:\Data` |
+| `adb logcat` | `symdb logcat [PATH] [-f] [--from-start]`, `symdb logcat --list` | without PATH: every `*_log.txt` on `E:\` and `C:\Data` (including the crash log `E:\symbiolink_crash_log.txt`), lines prefixed with the file name; with PATH tails one file (0.5 s poll) |
+| `adb shell` (python) | `symdb shell py`, `symdb shell py -c CODE` | Python 2.2 REPL running on the phone in a persistent namespace (`:reset` clears it) |
+| *(notifications)* | `symdb notify [--no-desktop] [--json]` | new SMS and missed calls, printed and shown via `notify-send`; Python: `symbiolink.events.listen()` |
+| `adb shell content query sms` | `symdb sms list [--folder inbox\|sent] [--limit N]`, `symdb sms send NUMBER TEXT --yes` | PyS60 `inbox` / `messaging`; send refuses without `--yes` |
+| *(contacts)* | `symdb contacts list`, `symdb contacts export out.vcf`, `symdb contacts import in.vcf` | vCard via the PyS60 `contacts` module |
+| *(camera)* | `symdb camera snap out.jpg [--size 640x480] [--front]` | `camera.take_photo` (size must be one the camera offers) |
+| `scrcpy --audio` (partial) | `symdb audio record out.wav --seconds N` | records on the phone (`audio.Sound.record`), then pulls the file; no live audio stream |
+| `adb backup` / `restore` | `symdb backup DIR`, `symdb restore DIR` | C:\Data files + SMS (JSON) + contacts (.vcf); restore pushes files and imports contacts, SMS cannot be restored |
+| `adb shell cmd clipboard` | `symdb clip get`, `symdb clip set TEXT`, `echo hi \| symdb clip set -` | the phone clipboard (plain text, what Copy/Paste in S60 editors use) |
+| *(adbd status)* | `symdb daemon status\|app\|off\|on`, `symdb daemon boot-app on\|off` | the background server `symbiolinkd` (works with the app closed, core commands only); `app` starts the full app |
 | `adb reboot` | `symdb reboot` | reports "not available": the public SDKs have no restart API (see docs/PROTOCOL.md) |
 | `adb wait-for-device` | `symdb wait-for-device [--timeout 120]` | retries USB, the last device, remembered Wi-Fi addresses and discovery |
 | *(none)* | `symdb bootstart on\|off` | SymbioLink start at boot (also on the phone menu) |
@@ -250,7 +271,8 @@ The wire protocol (SL/1) is documented in
 
 ### Ports and devices
 
-`-s host[:port]` selects a device explicitly, `-s usb` or `--usb` the cable;
+`-s host[:port]` selects a device explicitly, `-s usb` or `--usb` the cable
+(`-s usblib`, `-s bt:MAC`, `-s <phone id>`: see below);
 `SYMDB_DEVICE` does the same from the environment. Ports: **47020/TCP** (server,
 also the local end of the USB relay), **47021/UDP** (announcements).
 
@@ -258,6 +280,110 @@ The TCP port can be changed in the app (**Options → Port**, used after a
 restart). The phone announces it, so `symdb devices` still finds the phone;
 without discovery use `symdb connect <phone-ip>:<port>`. The USB cable follows
 the setting by itself. Most people should keep 47020.
+
+### Pairing and security
+
+From 0.6 the phone app only takes commands from paired PCs:
+
+```sh
+symdb pair              # the phone shows a code (screen + pop-up), type it here
+symdb shell info        # from now on this PC authenticates by itself
+symdb paired            # phones this PC is paired with
+symdb unpair            # forget this PC on the phone and the phone here
+```
+
+Over the USB cable no code is needed: the relay proves the session came over
+the cable (a per-install token), so USB works unpaired and `symdb pair` over
+USB pairs without a code. Wi-Fi and Bluetooth always need pairing. On the
+phone, **Options → Paired PCs → Forget all** drops every PC. Pairing uses
+SPAKE2 with the code (a Wi-Fi sniffer learns nothing; three wrong codes stop
+the pairing for 30 s), later connections a mutual HMAC-MD5 challenge. The
+session itself is not encrypted: details and limits in docs/PROTOCOL.md.
+A 0.5 `symdb`/`symcast` gets "pairing required ... too old" from a 0.6 phone
+over Wi-Fi; update it (`pip install -U symbiolink`).
+
+### Port forwarding and internet through the PC
+
+```sh
+symdb forward tcp:8022 127.0.0.1:22        # PC :8022 -> a server running on the phone
+symdb reverse tcp:8000 tcp:127.0.0.1:8000  # phone 127.0.0.1:8000 -> PC :8000
+symdb reverse --proxy                      # phone apps get the PC's internet
+symdb reverse --proxy -L tcp:8022=127.0.0.1:22   # several tunnels, one session
+```
+
+The tunnels ride inside the normal connection (Wi-Fi, USB or Bluetooth) and
+last until Ctrl+C. The phone has one client connection, so put every tunnel
+of a session in one command (`-L`, `-R`); running another `symdb` command
+takes the connection over and ends them. At most 4 tunnelled connections at a
+time on the phone (socket server limit).
+
+**Internet through the PC.** `symdb reverse --proxy` runs an HTTP proxy on the
+PC (plain `http://` requests and `CONNECT` for HTTPS and other TCP) and opens
+it on the phone at `127.0.0.1:8080`. Phone apps use it when their access point
+has that proxy:
+
+1. **Settings → Connectivity → Destinations** (FP1: **Connection → Access
+   points**), open the access point the app uses, **Options → Advanced
+   settings** (or **Proxy server address**): address `127.0.0.1`, port
+   `8080`.
+2. Start `symdb reverse --proxy` (keep it running), then open the app.
+
+Limits: the app still needs that access point to come up (the phone starts a
+connection before it uses a proxy; a Wi-Fi network without internet access
+works, a packet data access point needs a SIM and a non-Offline profile).
+HTTPS still runs between the phone app and the server: the proxy only
+relays the encrypted bytes, so the app's own TLS (old ciphers, expired
+roots) is unchanged; plain HTTP through the proxy works regardless. Apps that
+ignore the access point proxy (most Java ME and socket apps) are not proxied.
+PyS60 apps can connect to `127.0.0.1:8080` themselves.
+
+### Background server (symbiolinkd)
+
+`symbiolinkd.exe` comes with the app and keeps SymbioLink reachable when the
+app is closed, like adbd: it starts at boot (and whenever the app starts),
+listens on the same port while the app is not running and gets out of the
+way as soon as the app runs. It has the core commands (files, screen and
+symcast, keys and text, install/uninstall, apps, processes, logs, clipboard)
+and the same pairing keys; SMS, contacts, camera, audio, `shell py`, port
+forwarding, Bluetooth and pairing itself need the app: `symdb daemon app`
+starts it (reconnect after ~12 s). `symdb daemon off` stops it for good
+(file `C:\Data\symbiolinkd_off.txt`), `symdb daemon boot-app on` makes it
+start the full app at boot as well. Its log is `E:\symbiolinkd_log.txt`.
+Details: docs/ARCHITECTURE.md.
+
+### Bluetooth
+
+On the phone **Options → Bluetooth → On** starts an RFCOMM service named
+SymbioLink (off by default). Pair the phone with the PC in the system
+Bluetooth settings, then `symdb -s bt:<phone MAC> shell info` (Linux/BlueZ).
+`symdb devices --bt` probes the Bluetooth devices BlueZ already knows; there
+is no inquiry scan. Bluetooth needs SymbioLink pairing like Wi-Fi.
+
+### Several phones
+
+`symdb devices` lists every phone with its id; pick one with `-s`, like adb:
+`-s 3f2a9c0d11e4b7a8` finds that phone on whatever transport it is on now
+(the last address it was seen at, USB, Wi-Fi, then Bluetooth when
+`SYMDB_BT_SCAN=1`). `SYMDB_DEVICE` does the same from the environment.
+
+### USB on Windows and macOS (libusb, untested)
+
+Linux uses the serial driver and the udev rule. Elsewhere, and on Linux
+without the rule, `pip install 'symbiolink[usb]'` adds a libusb transport that
+talks to the phone's USB interfaces directly: `symdb -s usblib shell info`,
+`symcast` the same way. **Not tested on Windows or macOS.**
+
+- **Windows:** the phone's SymbioLink port needs the WinUSB driver. With the
+  phone in PC Suite mode run [Zadig](https://zadig.akeo.ie/), **Options →
+  List All Devices**, and replace the driver of the phone's CDC interface with
+  protocol 255 *and* the data interface right after it (N82: interfaces 12
+  and 13; N79: 3 and 4) with **WinUSB**. Leave the other interfaces alone,
+  so Nokia PC Suite/Ovi keep working. libusb itself comes with the
+  `libusb-package` wheel the extra installs.
+- **macOS:** no driver change should be needed (the vendor-protocol port has
+  no macOS driver); libusb comes from the same wheel.
+- **Linux without the rule:** the rule's third line gives access to the USB
+  device; libusb detaches `cdc_acm` while it runs and reattaches it.
 
 ### Wi-Fi network
 
@@ -359,6 +485,7 @@ Commit the rebuilt
 ```sh
 uv run pytest                        # framing, client, CLI, viewer (PC side)
 python2 tests/test_phone_server.py   # device modules on Python 2.7
+python2 tests/test_phone_link.py     # pairing, auth gate, tunnels (phone side)
 sh scripts/check_py22.sh             # rejects syntax newer than Python 2.2
 sh scripts/build_native.sh           # native module compiles (arm-none-symbianelf-gcc)
 sh scripts/build_sis.sh              # package builds
@@ -446,9 +573,12 @@ item is in [docs/CHECKLIST.md](docs/CHECKLIST.md).
 - **Key injection needs `SwEvent`**, a system capability: a stock phone refuses
   a self-signed package that declares it. Use an Open4All phone or a developer
   certificate.
-- **No TLS, no authentication.** The server accepts any connection on the local
-  network or the cable. Use it on networks you trust, or keep Wi-Fi off when not
-  needed.
+- **Authenticated, not encrypted (0.6).** Only paired PCs (and the USB cable)
+  can send commands, but the session is not encrypted or integrity-protected
+  after the handshake: someone who can take over TCP connections on the LAN
+  can still read or inject traffic. Pair over USB on untrusted Wi-Fi.
+- **Bluetooth and the libusb transport are new in 0.6** and only partly
+  tested (see docs/CHECKLIST.md); Windows/macOS USB is untested.
 
 ## Related projects
 
