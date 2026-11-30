@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 import struct
 import zlib
 
@@ -25,6 +26,9 @@ class Device:
         self.seq = 0
         self.hello_info = None
         self.pending = None  # last DATA-expected length, for convenience
+        # USB cable: skip stale bytes/replies from an earlier session before
+        # each reply (see request); set by connect_usb
+        self.resync = False
 
     # ---------------------------------------------------------------- plumbing
     def _next_seq(self):
@@ -42,10 +46,33 @@ class Device:
     def _recv(self):
         return proto.read_frame(self.transport)
 
+    def _recv_reply(self, seq):
+        """The RES/ERR for request ``seq``. With ``resync`` (USB), garbage and
+        replies to other sequence numbers (left over from an earlier session
+        on the same tty) are skipped instead of failing the command."""
+        if not self.resync:
+            return self._recv()
+        errors = 0
+        while True:
+            try:
+                frame = proto.read_frame_resync(self.transport)
+            except proto.ProtocolError as exc:
+                if "closed" in str(exc):
+                    raise
+                errors += 1
+                if errors > 8:
+                    raise
+                continue
+            if frame.ftype in (proto.TYPE_RES, proto.TYPE_ERR) and frame.seq != seq:
+                continue      # a stale reply
+            if frame.ftype == proto.TYPE_DATA and frame.seq != seq:
+                continue      # stale stream/file data
+            return frame
+
     def request(self, op, **args):
         """Send a REQ and return the JSON RES payload as a dict."""
         self._send_json(proto.TYPE_REQ, {"op": op, "args": args})
-        frame = self._recv()
+        frame = self._recv_reply(self.seq)
         if frame.ftype == proto.TYPE_ERR:
             raise RemoteError(frame.json.get("error", "remote error"))
         if frame.ftype != proto.TYPE_RES:
@@ -349,28 +376,41 @@ def connect_usb(path=None, timeout=8.0, hello=True, probe_timeout=3.0, store=Non
                           "'symdb setup-udev'; elsewhere use -s usblib)")
     errors = []
     for dev in candidates:
-        t = SerialTransport(dev, probe_timeout if (hello and len(candidates) > 1) else timeout)
-        try:
-            t.open()
-        except PermissionError:
-            raise
-        except OSError as exc:
-            errors.append("%s: %s" % (dev, exc))
-            continue
-        t.spec = "usb:" + dev
-        device = Device(t)
-        if not hello and len(candidates) == 1:
-            t.settimeout(timeout)
-            return device
-        try:
-            device.hello()
-        except RemoteError:
-            # the SymbioLink server answered (e.g. an old-client refusal)
-            t.close()
-            raise
-        except Exception as exc:  # a modem ACM port may echo or babble
-            errors.append("%s: no answer (%s)" % (dev, exc or type(exc).__name__))
-            t.close()
+        device = None
+        # two tries per port: the first may meet a session the phone has not
+        # finished tearing down (stale bytes, a reply still queued)
+        for attempt in (1, 2):
+            t = SerialTransport(dev, probe_timeout if (hello and len(candidates) > 1) else timeout)
+            try:
+                t.open()
+            except PermissionError:
+                raise
+            except OSError as exc:
+                errors.append("%s: %s" % (dev, exc))
+                break
+            t.spec = "usb:" + dev
+            device = Device(t)
+            device.resync = True
+            # a random start makes replies from an earlier session (which
+            # also counted from 1) distinguishable; < 2**30 keeps PyS60 ints
+            device.seq = random.randint(0x10000, 0x3FFF0000)
+            if not hello and len(candidates) == 1:
+                t.settimeout(timeout)
+                return device
+            try:
+                device.hello()
+            except RemoteError:
+                # the SymbioLink server answered (e.g. an old-client refusal)
+                t.close()
+                raise
+            except Exception as exc:  # a modem ACM port may echo or babble
+                t.close()
+                device = None
+                if attempt == 2:
+                    errors.append("%s: no answer (%s)" % (dev, exc or type(exc).__name__))
+                continue
+            break
+        if device is None:
             continue
         t.settimeout(timeout)
         if not hello:

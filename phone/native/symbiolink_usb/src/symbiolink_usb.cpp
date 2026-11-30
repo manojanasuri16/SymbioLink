@@ -17,6 +17,19 @@
 //    REQ {"op":"link.relay","args":{"token":...}} (seq 0, no reply), which
 //    tells the server this session came over the cable (trusted, no
 //    pairing). Without a token (older app) nothing extra is sent.
+//  - PC presence (0.6.2): the PC raises DTR/RTS while it holds the tty open.
+//    Serial bytes read while both are low are leftovers (a PC program that
+//    wrote and went away, or data queued before the relay opened the port):
+//    they are held up to ~1 s in case the signal change is late, then dropped.
+//    Nothing is written to the serial port while the signals are low; the TCP
+//    session and every buffered byte are dropped when they fall, and serial
+//    writes are asynchronous with a timeout so a DTR drop can cancel them.
+//    Before 0.6.2 a fresh relay forwarded stale bytes, the replies blocked in
+//    10 s writes nobody read, and the next PC session got the old replies
+//    (and the N82 rebooted once when the PC opened the port during such a
+//    pending write).
+//  - stays up while the app or symbiolinkd (which also serves 127.0.0.1)
+//    runs; stops when neither does
 //  - log: E:\symbiolink_usb_log.txt, else C:\Data\symbiolink_usb_log.txt
 //
 // UID3 0xE7A3D5F8 (UIDS.md).
@@ -33,7 +46,7 @@ _LIT(KMutexName, "symbiolink_usb_E7A3D5F8");
 _LIT(KCsy, "ECACM");
 _LIT(KLog1, "E:\\symbiolink_usb_log.txt");
 _LIT(KLog2, "C:\\Data\\symbiolink_usb_log.txt");
-_LIT8(KVersion, "symbiolink_usb 0.5.8");
+_LIT8(KVersion, "symbiolink_usb 0.6.2");
 
 static RFs* gFs = NULL;
 static TBuf8<64> gToken;        // hex, from the command line; empty = none
@@ -63,7 +76,10 @@ static TInt ServerPort()
 }
 const TInt KRetryUs = 2000000;
 const TInt KBufLen = 2048;
-const TInt KSerialWriteTimeoutUs = 10000000;
+const TInt KSerialWriteTimeoutUs = 5000000;
+const TInt KHoldCheckUs = 300000;     // re-check DTR for held bytes every 0.3 s
+const TInt KHoldChecks = 4;           // ... this often, then drop them
+const TUint KPcSignals = KSignalDTR | KSignalRTS;
 
 // ------------------------------------------------------------------ logging
 static TInt gLogChoice = -1;   // -1 unknown, 0 = E:, 1 = C:\Data
@@ -178,6 +194,28 @@ private:
     TSockXfrLength iLen;
 };
 
+// --------------------------------------------------------- serial writer AO
+// Asynchronous so the DTR watcher still runs during a write and can cancel
+// it. The data is the socket reader's buffer, which is not re-armed until the
+// write completes (flow control).
+class CSerialWriter : public CActive
+{
+public:
+    CSerialWriter(CRelay& aRelay) : CActive(EPriorityStandard), iRelay(aRelay)
+        { CActiveScheduler::Add(this); }
+    ~CSerialWriter() { Cancel(); }
+    void Start(RComm* aPort, const TDesC8& aData)
+        { iPort = aPort; iLen = aData.Length();
+          iPort->Write(iStatus, TTimeIntervalMicroSeconds32(KSerialWriteTimeoutUs), aData);
+          SetActive(); }
+    TInt iLen;
+private:
+    void RunL();
+    void DoCancel() { if (iPort) iPort->WriteCancel(); }
+    CRelay& iRelay;
+    RComm* iPort;
+};
+
 // ------------------------------------------------- DTR/RTS watcher AO
 // The PC drops DTR and RTS when it closes the tty (Linux HUPCL). That ends
 // the PC session, so the TCP session to the server is closed too and the next
@@ -207,15 +245,21 @@ public:
     void OnSerial(TInt aErr, const TDesC8& aData);
     void OnSocket(TInt aErr, const TDesC8& aData);
     void OnSignals(TInt aErr, TUint aSignals);
+    void OnSerialWritten(TInt aErr, TInt aLen);
 private:
     CRelay() : CTimer(EPriorityLow) {}
     void ConstructL();
-    void RunL();                  // retry timer: (re)open the serial port
+    void RunL();                  // timer: (re)open the port / re-check held bytes
     TBool OpenSerial();
     void CloseSerial();
     TBool OpenSocket();
     void CloseSocket();
     void SendRelayHello();
+    TBool PcPresent();
+    void Forward(const TDesC8& aData);
+    void FlushHeld();
+    void DropHeld(const TDesC8& aWhy);
+    void ResetPort(const TDesC8& aWhy);
 
     RCommServ iCommServ;
     RComm iPort;
@@ -228,6 +272,10 @@ private:
     CSerialReader* iSerialReader;
     CSockReader* iSockReader;
     CSignalWatcher* iSignalWatcher;
+    CSerialWriter* iSerialWriter;
+    TBuf8<KBufLen * 2> iHeld;     // serial bytes read while DTR/RTS were low
+    TInt iHeldChecks;
+    TInt iDropped;
     TUint iLastSignals;
     TInt iRetries;
     TInt iSerialBytes;
@@ -250,6 +298,7 @@ void CRelay::ConstructL()
     iSerialReader = new (ELeave) CSerialReader(*this);
     iSockReader = new (ELeave) CSockReader(*this);
     iSignalWatcher = new (ELeave) CSignalWatcher(*this);
+    iSerialWriter = new (ELeave) CSerialWriter(*this);
 
     TInt err = StartC32();
     if (err != KErrNone && err != KErrAlreadyExists)
@@ -282,6 +331,8 @@ void CRelay::ConstructL()
 CRelay::~CRelay()
 {
     Cancel();
+    delete iSerialWriter;
+    iSerialWriter = NULL;
     delete iSerialReader;
     delete iSockReader;
     delete iSignalWatcher;
@@ -293,6 +344,20 @@ CRelay::~CRelay()
 
 void CRelay::RunL()
 {
+    if (iPortOpen) {
+        // held-bytes check: forward them if the PC has the port open now,
+        // drop them once it stays closed
+        if (iHeld.Length() == 0)
+            return;
+        if (PcPresent()) {
+            FlushHeld();
+        } else if (++iHeldChecks >= KHoldChecks) {
+            DropHeld(_L8("DTR/RTS low"));
+        } else {
+            After(KHoldCheckUs);
+        }
+        return;
+    }
     if (!OpenSerial()) {
         After(KRetryUs);
         return;
@@ -311,13 +376,22 @@ void CRelay::OnSignals(TInt aErr, TUint aSignals)
         Log(_L8("NotifySignalChange err=%d (not watched)"), aErr);
         return;
     }
-    TUint now = aSignals & (KSignalDTR | KSignalRTS);
+    TUint now = aSignals & KPcSignals;
     Log(_L8("signals 0x%x -> 0x%x"), iLastSignals, now);
-    // DTR/RTS low with a session open means the PC closed the tty, even when
-    // the previous rise was never reported (seen on the N79: "0x0 -> 0x0").
-    if (now == 0 && iSockOpen) {
-        Log(_L8("PC closed the port, closing tcp"));
-        CloseSocket();
+    // DTR/RTS low means the PC closed the tty, even when the previous rise
+    // was never reported (seen on the N79: "0x0 -> 0x0"). The session ends
+    // here: TCP closed (cancels a pending serial write), and whatever is
+    // still buffered either way belongs to it, unless the PC has already
+    // opened the port again (then the new session's bytes may be queued).
+    if (now == 0) {
+        if (iSockOpen) {
+            Log(_L8("PC closed the port, closing tcp"));
+            CloseSocket();
+        }
+        if (iPortOpen && !PcPresent())
+            ResetPort(_L8("PC closed the port"));
+    } else if (iHeld.Length() > 0) {
+        FlushHeld();
     }
     iLastSignals = now;
     if (iPortOpen)
@@ -369,6 +443,8 @@ TBool CRelay::OpenSerial()
         TInt berr = iPort.SetReceiveBufferLength(16384);
         Log(_L8("using ACM::%d (config err=%d rxbuf err=%d)"), unit, cerr, berr);
         iPortOpen = ETrue;
+        // bytes the PC wrote while nobody had the port are not for us
+        ResetPort(_L8("port opened"));
         iRetries = 0;
         return ETrue;
     }
@@ -376,6 +452,9 @@ TBool CRelay::OpenSerial()
 
 void CRelay::CloseSerial()
 {
+    if (iSerialWriter)
+        iSerialWriter->Cancel();
+    iHeld.Zero();
     if (iSerialReader)
         iSerialReader->Cancel();
     if (iSignalWatcher)
@@ -450,6 +529,9 @@ TBool CRelay::OpenSocket()
 
 void CRelay::CloseSocket()
 {
+    // a pending serial write uses the socket reader's buffer: stop it first
+    if (iSerialWriter)
+        iSerialWriter->Cancel();
     if (iSockReader)
         iSockReader->Cancel();
     if (iSockOpen) {
@@ -492,35 +574,99 @@ void CRelay::SendRelayHello()
         CloseSocket();
 }
 
+TBool CRelay::PcPresent()
+{
+    return iPortOpen && (iPort.Signals() & KPcSignals) != 0;
+}
+
+// Discard everything buffered in the serial port, both directions.
+void CRelay::ResetPort(const TDesC8& aWhy)
+{
+    if (!iPortOpen)
+        return;
+    TInt queued = iPort.QueryReceiveBuffer();
+    iPort.ResetBuffers(KCommResetRx | KCommResetTx);
+    if (queued > 0)
+        Log(_L8("%S: dropped %d queued serial bytes"), &aWhy, queued);
+}
+
+void CRelay::DropHeld(const TDesC8& aWhy)
+{
+    if (iHeld.Length() > 0) {
+        iDropped += iHeld.Length();
+        Log(_L8("dropped %d stale serial bytes (%S; %d so far)"),
+            iHeld.Length(), &aWhy, iDropped);
+    }
+    iHeld.Zero();
+    iHeldChecks = 0;
+}
+
+void CRelay::FlushHeld()
+{
+    if (iHeld.Length() == 0)
+        return;
+    Log(_L8("PC present, forwarding %d held bytes"), iHeld.Length());
+    Cancel();
+    Forward(iHeld);
+    iHeld.Zero();
+    iHeldChecks = 0;
+}
+
+void CRelay::Forward(const TDesC8& aData)
+{
+    if (!iSockOpen) {
+        Log(_L8("serial data (%d bytes), connecting to server"), aData.Length());
+        if (OpenSocket()) {
+            SendRelayHello();
+            if (iSockOpen)
+                iSockReader->Start(&iSock);
+        } else {
+            Log(_L8("server not reachable, dropped %d bytes"), aData.Length());
+        }
+    }
+    if (iSockOpen) {
+        TRequestStatus st;
+        iSock.Write(aData, st);
+        User::WaitForRequest(st);
+        if (st.Int() != KErrNone) {
+            Log(_L8("tcp write err=%d"), st.Int());
+            CloseSocket();
+        } else {
+            iSerialBytes += aData.Length();
+        }
+    }
+}
+
 void CRelay::OnSerial(TInt aErr, const TDesC8& aData)
 {
     if (aErr != KErrNone) {
         Log(_L8("serial read err=%d, closing port, retry in 2s"), aErr);
         CloseSocket();       // the PC session is gone too
         CloseSerial();
+        Cancel();
         After(KRetryUs);
         return;
     }
     if (aData.Length() > 0) {
-        if (!iSockOpen) {
-            Log(_L8("serial data (%d bytes), connecting to server"), aData.Length());
-            if (OpenSocket()) {
-                SendRelayHello();
-                iSockReader->Start(&iSock);
-            } else {
-                Log(_L8("server not reachable, dropped %d bytes"), aData.Length());
-            }
-        }
-        if (iSockOpen) {
-            TRequestStatus st;
-            iSock.Write(aData, st);
-            User::WaitForRequest(st);
-            if (st.Int() != KErrNone) {
-                Log(_L8("tcp write err=%d"), st.Int());
+        if (PcPresent()) {
+            if (iHeld.Length() > 0)
+                FlushHeld();
+            Forward(aData);
+        } else {
+            // DTR/RTS low: stale bytes, or a signal change not seen yet.
+            // Never connect to the server for them; hold them briefly.
+            if (iSockOpen) {
+                Log(_L8("serial data with DTR/RTS low, closing tcp"));
                 CloseSocket();
-            } else {
-                iSerialBytes += aData.Length();
             }
+            if (iHeld.Length() + aData.Length() > iHeld.MaxLength())
+                DropHeld(_L8("hold buffer full"));
+            if (iHeld.Length() == 0) {
+                iHeldChecks = 0;
+                Cancel();
+                After(KHoldCheckUs);
+            }
+            iHeld.Append(aData);      // aData <= KBufLen < MaxLength
         }
     }
     iSerialReader->Start(&iPort);
@@ -533,30 +679,54 @@ void CRelay::OnSocket(TInt aErr, const TDesC8& aData)
         CloseSocket();       // reconnect on the next serial bytes
         return;
     }
-    if (aData.Length() > 0 && iPortOpen) {
-        TRequestStatus st;
-        iPort.Write(st, TTimeIntervalMicroSeconds32(KSerialWriteTimeoutUs), aData);
-        User::WaitForRequest(st);
-        if (st.Int() != KErrNone) {
-            // Leave the port to the serial reader: if the cable is out it
-            // fails too and the retry path takes over.
-            Log(_L8("serial write err=%d"), st.Int());
-        } else {
-            iSockBytes += aData.Length();
+    if (!iPortOpen) {
+        CloseSocket();
+        return;
+    }
+    if (aData.Length() > 0) {
+        if (!PcPresent()) {
+            // nobody reads the port: writing would only queue the reply for
+            // the next PC session (and block)
+            Log(_L8("PC gone (DTR/RTS low): dropping %d reply bytes, closing tcp"),
+                aData.Length());
+            CloseSocket();
+            ResetPort(_L8("PC gone"));
+            return;
         }
+        iSerialWriter->Start(&iPort, aData);   // re-arms the reader when done
+        return;
     }
     iSockReader->Start(&iSock);
+}
+
+void CRelay::OnSerialWritten(TInt aErr, TInt aLen)
+{
+    if (aErr != KErrNone) {
+        // timeout (-33) or cable trouble: the PC is not reading. End the
+        // session and drop what is queued so the next session starts clean.
+        Log(_L8("serial write err=%d, closing tcp"), aErr);
+        CloseSocket();
+        ResetPort(_L8("serial write failed"));
+        return;
+    }
+    iSockBytes += aLen;
+    if (iSockOpen)
+        iSockReader->Start(&iSock);
 }
 
 void CSerialReader::RunL() { iRelay.OnSerial(iStatus.Int(), iBuf); }
 void CSockReader::RunL() { iRelay.OnSocket(iStatus.Int(), iBuf); }
 void CSignalWatcher::RunL() { iRelay.OnSignals(iStatus.Int(), iSignals); }
+void CSerialWriter::RunL() { iRelay.OnSerialWritten(iStatus.Int(), iLen); }
 
 // -------------------------------------------------------------------- main
-// Watchdog: the relay only makes sense while the SymbioLink app runs. When the
-// app's process (SID 0xE7A3D601) is gone for two checks in a row, stop, so an
-// upgrade can replace this exe without "Unable to delete file".
+// Watchdog: the relay only makes sense while a server runs: the SymbioLink app
+// (SID 0xE7A3D601) or symbiolinkd (0xE7A3D5FB, serves the same port while
+// the app is closed). When both are gone for two checks in a row, stop, so an
+// upgrade can replace this exe without "Unable to delete file". Before 0.6.2
+// only the app counted, so the cable died whenever the app was closed.
 const TUint32 KAppSid = 0xE7A3D601;
+const TUint32 KDaemonSid = 0xE7A3D5FB;
 static TInt gAppMisses = 0;
 
 static TBool AppRunning()
@@ -567,7 +737,8 @@ static TBool AppRunning()
         RProcess p;
         if (p.Open(finder) != KErrNone)
             continue;
-        TBool hit = (p.SecureId().iId == KAppSid && p.ExitType() == EExitPending);
+        TUint32 sid = p.SecureId().iId;
+        TBool hit = ((sid == KAppSid || sid == KDaemonSid) && p.ExitType() == EExitPending);
         p.Close();
         if (hit)
             return ETrue;
@@ -582,7 +753,7 @@ static TInt WatchApp(TAny*)
         return 1;
     }
     if (++gAppMisses >= 2) {
-        Log(_L8("SymbioLink app not running, relay exits"));
+        Log(_L8("neither the SymbioLink app nor symbiolinkd runs, relay exits"));
         CActiveScheduler::Stop();
         return 0;
     }

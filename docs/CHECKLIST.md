@@ -191,3 +191,29 @@ Phases 2 and 3 are done for the N79 (keys and stream); touch is blocked.
   `_symbiolink.pyd` reports `degraded` for screen capture.
 - `input` reports `ok` only when the running process holds `SwEvent`; a
   self-signed install on a stock phone reports `blocked`.
+
+## 0.6.x open issues (status 2026-11-30, 0.6.2 work in progress)
+
+Root causes found:
+- App death (Options > Wi-Fi network): `socket.select_access_point()` kills the
+  PyS60 app natively on the N82 when an AP is chosen (reproduced over USB, no
+  traceback). 0.6.2 uses its own list (`handlers.pick_access_point`, popup_menu).
+- Stale/garbled USB sessions: the relay forwarded bytes queued while no PC had
+  the port (DTR low), the replies sat in 10 s serial writes nobody read (-33),
+  and the next PC session received them. Seen since 0.5.1; not caused by the
+  0.6.0 token change (that only added the link.relay preamble).
+- Relay watchdog only counted the app, so the cable died whenever the app was
+  closed even though symbiolinkd serves the port (0.6.2: daemon counts too).
+- N82 reboot at ~14:37:55: followed three -33 write timeouts, the PC opened the
+  port while a write was pending. Not reproduced; 0.6.2 relay never writes with
+  DTR low, writes async (5 s timeout), cancels on DTR drop.
+
+Done in source (0.6.2, NOT built or tested on hardware yet):
+- relay: DTR-gated input (held ~1.2 s then dropped), ResetBuffers at open and
+  on DTR drop, no TCP connect/serial write with DTR low, async CSerialWriter.
+- PC: random start seq on USB, reply resync (skip non-SL bytes and replies to
+  other seqs), probe retried once per port, longer drain.
+- Wi-Fi picker without select_access_point.
+
+Still to do: build natives + SIS (relay compile untested), install on the N82,
+run 30 short USB commands, Options > Wi-Fi network > pick AP, check uptime.

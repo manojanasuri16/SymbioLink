@@ -83,6 +83,32 @@ def list_access_points():
     return out
 
 
+def pick_access_point(title=u'Wi-Fi network'):
+    """Let the user pick an access point from our own list. Returns its id
+    or None. socket.select_access_point() is never used: on an N82 (FP1,
+    PyS60 1.4.5) its dialog killed the app natively (no traceback) when an
+    access point was chosen while our sockets were open (0.6.0/0.6.1,
+    Options > Wi-Fi network, reproduced 2026-11-30)."""
+    import appuifw
+    aps = list_access_points()
+    if not aps:
+        appuifw.note(u'No access points defined', 'error')
+        return None
+    names = []
+    for ap in aps:
+        name = ap['name']
+        if type(name) is not type(u''):
+            try:
+                name = unicode(name, 'utf-8')
+            except Exception:
+                name = u'%s' % ap['id']
+        names.append(name)
+    idx = appuifw.popup_menu(names, title)
+    if idx is None:
+        return None
+    return aps[idx]['id']
+
+
 def ensure_access_point(ask=1):
     """Use the remembered access point silently; ask once if none is saved
     (ask=0 at boot: no dialog). Returns the id in use or None."""
@@ -97,7 +123,7 @@ def ensure_access_point(ask=1):
     if not ask:
         return None
     try:
-        apid = socket.select_access_point()
+        apid = pick_access_point()
     except Exception:
         return None
     if apid is None:

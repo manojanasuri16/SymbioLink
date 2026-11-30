@@ -115,6 +115,31 @@ def read_frame(sock):
     return Frame(ftype, seq, payload)
 
 
+def read_frame_resync(sock, max_skip=262144):
+    """Like read_frame, but first skips bytes up to the next 'SL' + version.
+
+    For the USB cable: a session can begin with the tail of an earlier
+    session's reply (bytes the phone queued after that PC program went
+    away). A CRC or header error raises ProtocolError; the caller may call
+    again to resync on the next header."""
+    want = MAGIC + bytes([VERSION])
+    window = b""
+    count = 0
+    while window != want:
+        window = (window + read_exact(sock, 1))[-3:]
+        count += 1
+        if count > max_skip:
+            raise ProtocolError("no SL/1 header in %d bytes" % count)
+    rest = read_exact(sock, HEADER_LEN - 3)
+    magic, version, ftype, seq, length, crc = HEADER.unpack(want + rest)
+    if ftype not in TYPE_NAMES or length > MAX_PAYLOAD:
+        raise ProtocolError("bad SL/1 header while resyncing")
+    payload = read_exact(sock, length) if length else b""
+    if (binascii.crc32(payload) & 0xFFFFFFFF) != crc:
+        raise ProtocolError("payload CRC mismatch")
+    return Frame(ftype, seq, payload)
+
+
 def chunk(data, size=32768):
     """Split bytes into DATA-sized pieces."""
     if not data:

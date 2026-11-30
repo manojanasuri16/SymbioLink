@@ -127,7 +127,7 @@ class SerialTransport:
                           [iflag, oflag, cflag, lflag, speed, speed, cc])
         termios.tcflush(fd, termios.TCIOFLUSH)
 
-    def _drain(self, quiet=0.15, limit=1.0):
+    def _drain(self, quiet=0.25, limit=2.0):
         """Discard bytes left over from an earlier session (stale frames)."""
         end = time.time() + limit
         while time.time() < end:
