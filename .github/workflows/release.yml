@@ -56,8 +56,9 @@ jobs:
 
       - name: Checksums
         run: |
-          cp src/symbiolink/data/SymbioLink.sis src/symbiolink/data/SymbioLink-app.sis \
-             src/symbiolink/data/SymbioLink-updater.sis dist/
+          # Only the phone installer people need. SymbioLink-app.sis and
+          # SymbioLink-updater.sis are internal to symdb (inside the wheel).
+          cp src/symbiolink/data/SymbioLink.sis dist/
           (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       - name: Create GitHub Release
