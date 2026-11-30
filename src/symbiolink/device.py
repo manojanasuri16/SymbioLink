@@ -359,7 +359,7 @@ def connect_usb(path=None, timeout=8.0, hello=True, probe_timeout=3.0, store=Non
             continue
         t.spec = "usb:" + dev
         device = Device(t)
-        if not hello:
+        if not hello and len(candidates) == 1:
             t.settimeout(timeout)
             return device
         try:
@@ -373,6 +373,10 @@ def connect_usb(path=None, timeout=8.0, hello=True, probe_timeout=3.0, store=Non
             t.close()
             continue
         t.settimeout(timeout)
+        if not hello:
+            # probed only to find the answering port (several ACM ports);
+            # the caller sends its own hello, e.g. symdb pair
+            return device
         try:
             device.handshake(store=store)
         except BaseException:
