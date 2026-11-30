@@ -40,6 +40,13 @@
  *                           is_self) via TFindProcess.
  *   kill_proc(fullname)  -> 0 or error. RProcess::Open + Kill(KErrNone).
  *                           Another process needs PowerMgmt.
+ *   kill_self()          -> never returns: RProcess().Kill(KErrNone) on the
+ *                           app's own process (last step of a self-update
+ *                           handover; kill_proc refuses the own process).
+ *   claim_instance(name) -> 0 when this process now owns the global mutex
+ *                           <name> (held until the process dies), or
+ *                           KErrAlreadyExists when another process holds it:
+ *                           the app's single-instance guard (0.6.1).
  *   uptime_s()           -> seconds since boot (User::NTickCount x
  *                           HAL ENanoTickPeriod), for the boot-start check.
  *   clip_get() / clip_set(text) -> the system clipboard's plain text
@@ -845,6 +852,27 @@ static PyObject* sl_kill_proc(PyObject*, PyObject* args)
     return Py_BuildValue("i", 0);
 }
 
+static PyObject* sl_kill_self(PyObject*, PyObject*)
+{
+    RProcess().Kill(KErrNone);
+    return Py_BuildValue("i", 0);     // not reached
+}
+
+// The handle is deliberately never closed (no static: a pyd has no writable
+// static data): the kernel drops it, and the global name with it, when this
+// process exits or is killed. Call it once per process.
+static PyObject* sl_claim_instance(PyObject*, PyObject* args)
+{
+    Py_UNICODE* name = NULL;
+    int len = 0;
+    if (!PyArg_ParseTuple(args, "u#", &name, &len)) return NULL;
+    if (len <= 0 || len > KMaxKernelName) return Py_BuildValue("i", (int)KErrArgument);
+    TPtrC n((const TUint16*)name, len);
+    RMutex m;
+    TInt e = m.CreateGlobal(n);
+    return Py_BuildValue("i", (int)e);
+}
+
 static PyObject* sl_uptime_s(PyObject*, PyObject*)
 {
     TInt period = 0;
@@ -961,6 +989,8 @@ static const PyMethodDef sl_methods[] = {
     {"start_app",     (PyCFunction)sl_start_app,     METH_VARARGS, NULL},
     {"procs",         (PyCFunction)sl_procs,         METH_VARARGS, NULL},
     {"kill_proc",     (PyCFunction)sl_kill_proc,     METH_VARARGS, NULL},
+    {"kill_self",     (PyCFunction)sl_kill_self,     METH_VARARGS, NULL},
+    {"claim_instance",(PyCFunction)sl_claim_instance,METH_VARARGS, NULL},
     {"uptime_s",      (PyCFunction)sl_uptime_s,      METH_VARARGS, NULL},
     {"is_foreground", (PyCFunction)sl_is_foreground, METH_VARARGS, NULL},
     {"crc32",         (PyCFunction)sl_crc32,         METH_VARARGS, NULL},

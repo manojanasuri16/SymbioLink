@@ -83,6 +83,11 @@ def fail(where, exc_info):
 
 try:
     import linkserver
-    linkserver.main()
+    # Importing linkserver already runs it (module level _APP = main()) and
+    # returns only when the app exits. Calling main() again here started a
+    # second server in the same process after every exit: on a self-update
+    # it restarted symbiolinkd and the relay under the updater (0.6.0).
+    if getattr(linkserver, '_APP', None) is None:
+        linkserver.main()
 except:
     fail('linkserver', sys.exc_info())

@@ -31,9 +31,14 @@ try:
 except Exception:
     DEVICE = None
 
-VERSION = 'symbiolink 0.6.0'
+VERSION = 'symbiolink 0.6.1'
 PORT = 47020                 # default; Options > Port can change it
 PORT_FILE = 'C:\\Data\\symbiolink_port.txt'   # also read by symbiolink_usb.exe
+# Self-update (symbiolink_updater.exe, docs/ARCHITECTURE.md): its mark file
+# and SID. Global mutex that keeps the app to one process.
+UPDATING_FLAG = 'C:\\Data\\symbiolink_updating.txt'
+UPDATER_SID = 'e7a3d5f9'
+INSTANCE_MUTEX = u'SymbioLink_E7A3D601_app'
 
 
 def load_port():
@@ -350,13 +355,15 @@ class Bridge(object):
         if apid is None:
             return
         try:
+            # Only save it: switching the default access point while our
+            # sockets (and symbiolinkd's connection) are open killed the app
+            # on an N82 (0.6.0). The next start applies it before any socket.
             handlers_mod.save_ap(apid)
-            handlers_mod.apply_ap(apid)
             self.ap_id = apid
-            self.status = u'Wi-Fi network saved'
-            self.log(u'access point set to %s from the menu' % apid)
-            appuifw.note(u'Wi-Fi network saved. If the PC cannot reach the '
-                         u'phone, restart SymbioLink.', 'conf')
+            self.status = u'Wi-Fi saved, restart SymbioLink'
+            self.log(u'access point set to %s from the menu (used after a restart)' % apid)
+            appuifw.note(u'Wi-Fi network saved. Exit and start SymbioLink '
+                         u'again to use it.', 'conf')
         except Exception, e:
             appuifw.note(u'Wi-Fi change failed: %s' % str(e), 'error')
         self.redraw()
@@ -1273,11 +1280,11 @@ class Bridge(object):
             appuifw.app.set_exit()
         except:
             pass
+        # kill_proc refuses the own process (it returned -21 unnoticed up to
+        # 0.6.0); kill_self is RProcess().Kill on ourselves.
         try:
-            for name, sid, prio, exit_type, is_self in self.platform.procs():
-                if is_self:
-                    log('exiting for update: killing own process %s' % str(name))
-                    self.platform.kill_proc(name)
+            log('exiting for update: killing own process')
+            self.platform.kill_self()
         except Exception, e:
             log('exiting for update: self kill failed (%s), returning' % str(e))
 
@@ -1298,12 +1305,41 @@ class Bridge(object):
         up = self.platform.uptime_s()
         return up >= 0 and up < BOOT_WINDOW_S
 
+    def only_instance(self):
+        """False when this process must not serve: a self-update is running
+        (symbiolink_updater.exe and its mark), or another SymbioLink app
+        process already runs (0.6.0 had two after a self-update: the
+        installer's --runinstall start plus the updater's)."""
+        try:
+            if (os.path.exists(UPDATING_FLAG) and
+                    self.platform.proc_running(UPDATER_SID)):
+                log('a self-update is running (symbiolink_updater.exe): exiting')
+                return 0
+        except Exception, e:
+            log('self-update check failed: %s' % str(e))
+        try:
+            rc = self.platform.claim_instance(INSTANCE_MUTEX)
+        except Exception, e:
+            log('single-instance check failed: %s' % str(e))
+            return 1
+        if rc != 0:
+            log('another SymbioLink app is already running (%s): exiting' % rc)
+            return 0
+        return 1
+
     def start(self):
         log('symbiolink ' + VERSION + ' starting')
         if self.boot_disabled():
             log('started at boot but boot start is off (%s): exiting'
                 % handlers_mod.BOOT_OFF_FLAG)
             return self
+        if not self.only_instance():
+            try:
+                appuifw.app.set_exit()
+            except:
+                pass
+            return self
+        self.platform.start_daemon()
         try:
             self.model = u'%s' % (self.platform.info().get('model') or u'Symbian')
         except Exception:

@@ -521,6 +521,8 @@ def cmd_wifi(args):
         print("%s %4s  %s" % (mark, ap.get("id"), ap.get("name")))
     print("remembered access point: %s" % (saved if saved is not None else
           "none (the app asks once on next start)"))
+    if res.get("applies"):
+        print("used %s (exit SymbioLink on the phone and open it again)" % res["applies"])
     return 0
 
 

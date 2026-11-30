@@ -170,7 +170,7 @@ fi
 # would have to replace the updater while it runs. The installer skips an
 # embedded package whose version is already installed, so bump
 # UPDATER_VERSION only when the updater itself changes.
-UPDATER_VERSION=0.6.0
+UPDATER_VERSION=0.6.1
 UPDATER_SIS="$ROOT/src/symbiolink/data/SymbioLink-updater.sis"
 UPDATER_EXE="$ROOT/phone/native/out/symbiolink_updater.exe"
 EMBED="$RUNTIME"

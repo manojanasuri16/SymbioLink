@@ -424,7 +424,10 @@ class Handlers(features.Features, clipboard.Clipboard):
 
     # ------------------------------------------------------------- Wi-Fi AP
     def net_ap(self, args):
-        """List access points; with id/name, remember one and use it now."""
+        """List access points; with id/name, remember one. It is used from
+        the next app start: switching the default access point while the
+        server's sockets are open killed the app on an N82 (0.6.0, menu
+        Options > Wi-Fi network), so it is never applied live."""
         aps = list_access_points()
         want = args.get('id')
         name = args.get('name')
@@ -440,7 +443,8 @@ class Handlers(features.Features, clipboard.Clipboard):
                 raise Unsupported('no access point named %r' % name)
         if want is not None:
             save_ap(int(want))
-            apply_ap(int(want))
+            return {'ok': True, 'saved': saved_ap(), 'aps': aps,
+                    'applies': 'after a restart of the app'}, None
         return {'ok': True, 'saved': saved_ap(), 'aps': aps}, None
 
     # ----------------------------------------------------------------- logs

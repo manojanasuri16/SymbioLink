@@ -391,7 +391,8 @@ SymbioLink asks once which Wi-Fi network to use and remembers it, so later
 starts (including after updates and at boot) connect without asking. To switch:
 **Options → Wi-Fi network** in the app, or from the PC `symdb wifi` (list),
 `symdb wifi "<name>"` or `symdb wifi <id>` (switch), `symdb wifi --clear`
-(ask again next start). In the Offline profile the phone still asks whether to
+(ask again next start). A new choice is saved and used from the next start of
+the app (switching it while the app runs could close it). In the Offline profile the phone still asks whether to
 allow Wi-Fi; that question comes from the phone itself, not from SymbioLink.
 
 ### The USB rule

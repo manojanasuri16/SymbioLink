@@ -17,6 +17,12 @@
 //    phone/server/auth.py (slauth.cpp); pairing needs the app: pair.begin
 //    starts it
 //  - off switch: C:\Data\symbiolinkd_off.txt (checked at start and every 5 s)
+//  - self-update: while symbiolink_updater.exe (SID 0xE7A3D5F9) runs and its
+//    mark C:\Data\symbiolink_updating.txt exists it does not start, and a
+//    running one exits within 1 s (no listener, no relay, no Wi-Fi): the
+//    installer must find nothing of the package running.
+//    A C:\Data\symbiolink_updating.txt left by an updater that never
+//    finished (reboot) is removed, with the off switch it set.
 //  - development: C:\Data\symbiolinkd_dev.txt holding a port number makes it
 //    listen on that port instead, next to a running app (no hand-over, no
 //    relay start, no announcements), so it can be tested without closing
@@ -45,7 +51,7 @@
 #include "slscreen.h"
 #include "swisilent.h"
 
-_LIT8(KServer, "symbiolinkd 0.6.0");
+_LIT8(KServer, "symbiolinkd 0.6.1");
 _LIT(KMutexName, "symbiolinkd_E7A3D5FB");
 _LIT(KLog1, "E:\\symbiolinkd_log.txt");
 _LIT(KLog2, "C:\\Data\\symbiolinkd_log.txt");
@@ -59,6 +65,9 @@ _LIT(KRelayExe, "symbiolink_usb.exe");
 _LIT(KUpdaterExe, "symbiolink_updater.exe");
 _LIT(KAppExe, "SymbioLink_0xe7a3d601.exe");
 _LIT(KAppPattern, "*[e7a3d601]*");
+_LIT(KUpdaterPattern, "*[e7a3d5f9]*");
+_LIT(KUpdatingFlag, "C:\\Data\\symbiolink_updating.txt");
+const TUint KUpdaterSid = 0xE7A3D5F9;
 
 const TUint KAppUid = 0xE7A3D601;
 const TUint KSelfSid = 0xE7A3D5FB;
@@ -299,6 +308,18 @@ static TBool ProcessRunning(const TDesC& aPattern, TUint aSid)
         if (live) return ETrue;
     }
     return EFalse;
+}
+
+static TBool UpdaterRunning()
+{
+    return ProcessRunning(KUpdaterPattern, KUpdaterSid);
+}
+
+// A self-update is under way: the updater runs and its mark is there (it
+// removes the mark before it starts the app and this exe again).
+static TBool Updating()
+{
+    return gFs && FileExists(KUpdatingFlag) && UpdaterRunning();
 }
 
 static TInt StartExe(const TDesC& aExe, const TDesC& aArgs)
@@ -2414,6 +2435,10 @@ void CServer::Tick()
         Quit(_L8("C:\\Data\\symbiolinkd_off.txt exists"));
         return;
     }
+    if (iTicks % 2 == 0 && Updating()) {
+        Quit(_L8("self-update running (symbiolink_updater.exe)"));
+        return;
+    }
     // hand-over with the PyS60 app: check every 0.5 s while serving (the app
     // needs the port before its first listen retry), every 1 s otherwise
     if (!iDev && (!iYielded || iTicks % 2 == 0)) {
@@ -2445,6 +2470,25 @@ static void MainL()
     }
     User::LeaveIfError(err);
     CleanupClosePushL(mutex);
+    if (Updating()) {
+        Log(_L8("%S: self-update running, exit"), &KServer);
+        CleanupStack::PopAndDestroy(&mutex);
+        return;
+    }
+    if (gFs && FileExists(KUpdatingFlag)) {
+        // an updater that never finished (the phone rebooted): undo its marks
+        TBool offToo = EFalse;
+        RFile f;
+        if (f.Open(*gFs, KUpdatingFlag, EFileRead | EFileShareAny) == KErrNone) {
+            TBuf8<32> t;
+            if (f.Read(t) == KErrNone && t.Find(_L8("off-created")) >= 0) offToo = ETrue;
+            f.Close();
+        }
+        gFs->Delete(KUpdatingFlag);
+        if (offToo) gFs->Delete(KOffFlag);
+        TPtrC8 extra(offToo ? _L8(" and the off switch it set") : _L8(""));
+        Log(_L8("%S: removed a stale self-update mark%S"), &KServer, &extra);
+    }
     if (FileExists(KOffFlag)) {
         Log(_L8("%S: off (C:\\Data\\symbiolinkd_off.txt), exit"), &KServer);
         CleanupStack::PopAndDestroy(&mutex);

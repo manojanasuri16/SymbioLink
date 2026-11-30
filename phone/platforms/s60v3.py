@@ -41,6 +41,9 @@ def model_from_firmware(sw):
         return None
     return MODEL_BY_RM.get(code, 'Nokia ' + code)
 
+EXIT_PENDING = 3       # TExitType EExitPending: the process is alive
+
+
 class Unsupported(Exception):
     pass
 
@@ -60,12 +63,13 @@ class S60v3Platform(object):
             self.native = _symbiolink
         except Exception, e:
             self.native_error = str(e)
-        self.start_daemon()
 
     def start_daemon(self):
         """Start symbiolinkd.exe, the background server (single instance:
         harmless when it already runs). It waits while this app runs and
-        takes the port over when the app exits (docs/ARCHITECTURE.md)."""
+        takes the port over when the app exits (docs/ARCHITECTURE.md).
+        Called by the server once it knows it is the one instance and no
+        self-update runs (0.6.1; it used to start from __init__)."""
         try:
             import e32
             e32.start_exe(u'symbiolinkd.exe', u'')
@@ -305,6 +309,29 @@ class S60v3Platform(object):
 
     def kill_proc(self, fullname):
         return self._need('kill_proc', 'PowerMgmt')(unicode(fullname))
+
+    def kill_self(self):
+        """Ends this process at once (a self-update handover)."""
+        return self._need('kill_self')()
+
+    def claim_instance(self, name):
+        """0 when this process is the only one holding the global mutex
+        name, else an error (-11 another instance holds it). Falls back to
+        a process scan with a pyd older than 0.6.1."""
+        if self.native is not None and hasattr(self.native, 'claim_instance'):
+            return self.native.claim_instance(unicode(name))
+        for pname, sid, prio, exit_type, is_self in self.procs():
+            if str(sid).lower() == 'e7a3d601' and not is_self and exit_type == EXIT_PENDING:
+                return -11
+        return 0
+
+    def proc_running(self, sidhex):
+        """True when a live process with this SID (hex, no 0x) exists."""
+        want = str(sidhex).lower()
+        for pname, sid, prio, exit_type, is_self in self.procs():
+            if str(sid).lower() == want and exit_type == EXIT_PENDING and not is_self:
+                return 1
+        return 0
 
     def clip_get(self):
         """The clipboard's plain text (unicode, u'' when empty)."""

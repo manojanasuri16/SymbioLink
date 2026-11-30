@@ -7,18 +7,27 @@
 //   symbiolink_updater.exe "<sis path> <drive letter> <app uid hex>"
 //
 //  1. single instance (global mutex)
-//  2. waits up to 30 s (polling every 500 ms) for every process with SID
-//     0xE7A3D601 (the app) and 0xE7A3D5F8 (symbiolink_usb.exe relay) to exit,
-//     then kills what is left (RProcess::Kill, needs PowerMgmt). The
-//     background server symbiolinkd.exe (0xE7A3D5FB, part of the app's
-//     package) is killed at once: it never exits on its own.
-//  3. checks the SIS does not contain the updater's own package 0xE7A3D5F9
+//  2. marks the update: C:\Data\symbiolink_updating.txt, plus
+//     C:\Data\symbiolinkd_off.txt when it was not there (even a 0.6.0
+//     symbiolinkd honours that one and exits at once). symbiolinkd 0.6.1+
+//     and the app 0.6.1+ also refuse to run while this process exists.
+//  3. stops everything of the SymbioLink package: symbiolinkd.exe
+//     (0xE7A3D5FB) is killed on every poll (an app 0.6.0 restarts it while
+//     it exits: the 0.6.0 -> 0.6.1 reboot), the app (0xE7A3D601, ALL
+//     instances) and the relay symbiolink_usb.exe (0xE7A3D5F8) get 30 s to
+//     exit and are then killed (RProcess::Kill, needs PowerMgmt). Then all
+//     three must stay gone for 2 s in a row; if they cannot be stopped
+//     within 15 s nothing is installed.
+//  4. checks the SIS does not contain the updater's own package 0xE7A3D5F9
 //     (an embedded copy makes the installer close this exe mid-install:
 //     the 0.5.1 failure), then silent install (common/swisilent.cpp) with
-//     kill-app NOT allowed (the app and relay are already gone)
-//  4. always starts the app again (RApaLsSession::StartApp by UID, fallback
-//     RProcess::Create of SymbioLink_0xe7a3d601.exe) and symbiolinkd.exe
-//     (it waits while the app runs), then exits
+//     kill-app NOT allowed: nothing of ours runs any more, and the installer
+//     closing a running package exe itself is what rebooted an N82 (0.6.0
+//     -> 0.6.1 with symbiolinkd and the relay running). On "file in use"
+//     (-30477) everything is stopped again and the install retried once.
+//  5. removes the marks, starts the app unless the installer already did
+//     (--runinstall; starting it again made two instances) and starts
+//     symbiolinkd.exe (it waits while the app runs), then exits
 //
 // Log: E:\symbiolink_updater_log.txt, else C:\Data\symbiolink_updater_log.txt.
 // UID3 0xE7A3D5F9 (UIDS.md); its SIS package has the same UID.
@@ -35,7 +44,9 @@ _LIT(KMutexName, "symbiolink_updater_E7A3D5F9");
 _LIT(KLog1, "E:\\symbiolink_updater_log.txt");
 _LIT(KLog2, "C:\\Data\\symbiolink_updater_log.txt");
 _LIT(KAppExe, "SymbioLink_0xe7a3d601.exe");
-_LIT8(KVersion, "symbiolink_updater 0.5.3");
+_LIT8(KVersion, "symbiolink_updater 0.6.1");
+_LIT(KUpdatingFlag, "C:\\Data\\symbiolink_updating.txt");
+_LIT(KDaemonOffFlag, "C:\\Data\\symbiolinkd_off.txt");
 
 const TUint KAppSid = 0xE7A3D601;
 const TUint KRelaySid = 0xE7A3D5F8;
@@ -44,6 +55,9 @@ _LIT(KDaemonExe, "symbiolinkd.exe");
 const TUint KUpdaterUid = 0xE7A3D5F9;
 const TInt KPollUs = 500000;
 const TInt KWaitPolls = 60;         // 60 x 500 ms = 30 s
+const TInt KStopPolls = 30;         // 30 x 500 ms = 15 s to make it stick
+const TInt KQuietPolls = 4;         // 4 x 500 ms = 2 s with nothing running
+const TInt KErrSwiFileInUse = -30477;
 
 // ------------------------------------------------------------------ logging
 static RFs* gFs = NULL;
@@ -113,22 +127,86 @@ static TInt CountProcs(TUint aSid, TBool aKill)
     return n;
 }
 
-static void WaitForExit()
+static TInt CountAll(TBool aKill)
 {
-    CountProcs(KDaemonSid, ETrue);
-    for (TInt i = 0; i < KWaitPolls; i++) {
+    return CountProcs(KDaemonSid, aKill) + CountProcs(KAppSid, aKill) +
+           CountProcs(KRelaySid, aKill);
+}
+
+// ETrue when the app (every instance), the relay and symbiolinkd are gone
+// and stay gone for KQuietPolls polls.
+static TBool StopAll()
+{
+    TInt i;
+    for (i = 0; i < KWaitPolls; i++) {
+        // symbiolinkd never exits on its own, and an app 0.6.0 that leaves
+        // for the update starts it again: kill it on every poll
+        CountProcs(KDaemonSid, ETrue);
         TInt a = CountProcs(KAppSid, EFalse);
         TInt r = CountProcs(KRelaySid, EFalse);
         if (a == 0 && r == 0) {
             Log(_L8("app and relay gone after %d ms"), i * KPollUs / 1000);
-            return;
+            break;
         }
         User::After(KPollUs);
     }
-    Log(_L8("still running after 30 s, killing"));
-    CountProcs(KAppSid, ETrue);
-    CountProcs(KRelaySid, ETrue);
-    User::After(KPollUs);
+    if (i == KWaitPolls)
+        Log(_L8("still running after 30 s, killing"));
+    TInt quiet = 0;
+    for (i = 0; i < KStopPolls; i++) {
+        TInt n = CountAll(ETrue);
+        if (n == 0) {
+            if (++quiet >= KQuietPolls) {
+                Log(_L8("app, relay and symbiolinkd all stopped"));
+                return ETrue;
+            }
+        } else {
+            quiet = 0;
+        }
+        User::After(KPollUs);
+    }
+    Log(_L8("could not stop the app/relay/symbiolinkd (%d left)"), CountAll(EFalse));
+    return EFalse;
+}
+
+static TBool gOffCreated = EFalse;
+
+static void ClearFlags()
+{
+    if (!gFs) return;
+    if (gOffCreated)
+        gFs->Delete(KDaemonOffFlag);
+    gOffCreated = EFalse;
+    gFs->Delete(KUpdatingFlag);
+}
+
+static TInt WriteFlag(const TDesC& aPath, const TDesC8& aText)
+{
+    if (!gFs) return KErrNotReady;
+    gFs->MkDirAll(aPath);
+    RFile f;
+    TInt e = f.Replace(*gFs, aPath, EFileWrite);
+    if (e != KErrNone) return e;
+    e = f.Write(aText);
+    f.Close();
+    return e;
+}
+
+static TBool Exists(const TDesC& aPath)
+{
+    TEntry e;
+    return gFs && gFs->Entry(aPath, e) == KErrNone;
+}
+
+// Waits up to aMs for an app process (the installer's --runinstall start).
+static TBool AppAppears(TInt aMs)
+{
+    for (TInt t = 0; t <= aMs; t += KPollUs / 1000) {
+        if (CountProcs(KAppSid, EFalse) > 0)
+            return ETrue;
+        User::After(KPollUs);
+    }
+    return EFalse;
 }
 
 // ------------------------------------------------------------- SIS check
@@ -311,10 +389,20 @@ static void MainL()
     if (!(drive == 'C' || drive == 'E'))
         drive = 'C';
 
-    WaitForExit();
+    // Mark the update so nothing of ours starts or serves meanwhile.
+    if (!Exists(KDaemonOffFlag)) {
+        gOffCreated = WriteFlag(KDaemonOffFlag,
+            _L8("symbiolink_updater: self-update running (removed when it ends)\r\n")) == KErrNone;
+    }
+    WriteFlag(KUpdatingFlag, gOffCreated ? _L8("off-created\r\n") : _L8("update\r\n"));
+
+    TBool stopped = StopAll();
 
     TInt res = KErrArgument;
-    if (path.Length() > 0) {
+    if (!stopped) {
+        res = KErrInUse;
+        Log(_L8("not installing: SymbioLink is still running"));
+    } else if (path.Length() > 0) {
         TEntry entry;
         res = gFs ? gFs->Entry(path, entry) : KErrNotReady;
         if (res == KErrNone) {
@@ -328,17 +416,32 @@ static void MainL()
             } else {
                 if (chk != KErrNone)
                     Log(_L8("SIS check failed (%d), installing anyway"), chk);
-                Log(_L8("installing to %c: (%d bytes), kill-app allowed (app-only SIS, updater never in it)"),
+                Log(_L8("installing to %c: (%d bytes), nothing of SymbioLink running"),
                     (TUint)drive, entry.iSize);
-                TRAPD(trapped, res = SwiSilentInstall(path, drive, ETrue, ETrue));
+                TRAPD(trapped, res = SwiSilentInstall(path, drive, ETrue, EFalse));
                 if (trapped != KErrNone)
                     res = trapped;
+                if (res == KErrSwiFileInUse) {
+                    Log(_L8("install result %d (file in use): stopping everything, retrying once"), res);
+                    if (StopAll()) {
+                        TRAP(trapped, res = SwiSilentInstall(path, drive, ETrue, EFalse));
+                        if (trapped != KErrNone)
+                            res = trapped;
+                    }
+                }
             }
         }
     }
     Log(_L8("install result %d"), res);
 
-    StartApp(uid);
+    ClearFlags();
+
+    // --runinstall makes the installer start the app itself after a good
+    // install; a second start here gave two app instances (0.6.0).
+    if (res == KErrNone && AppAppears(6000))
+        Log(_L8("the installer started the app"));
+    else
+        StartApp(uid);
     {
         RProcess d;
         TInt de = d.Create(KDaemonExe, KNullDesC);
@@ -360,6 +463,7 @@ GLDEF_C TInt E32Main()
     TRAPD(err, MainL());
     if (err != KErrNone) {
         Log(_L8("updater fatal leave %d, starting app anyway"), err);
+        ClearFlags();
         TRAP_IGNORE(StartApp(KAppSid));
     }
     gFs = NULL;

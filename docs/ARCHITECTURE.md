@@ -183,8 +183,31 @@ starts the app and answers "run symdb pair again in ~12 s".
 
 **Self-update.** `pkg.install` of SymbioLink's own package (`e7a3d601`,
 which contains the daemon) is handed to `symbiolink_updater.exe` exactly as
-in the app; the daemon exits after the reply. The updater kills the daemon
-first (it never exits on its own) and starts it again after the app.
+in the app; the daemon exits after the reply. Nothing of the package may
+run while the installer replaces it: in 0.6.0 an app that left for the
+update started a second server in the same process (the starter called
+`main()` again after the import had run it), which started symbiolinkd and
+the relay again under the updater; the installer then met running package
+exes and the N82 rebooted mid-install. Since 0.6.1 (updater 0.6.1):
+
+1. the updater writes `C:\Data\symbiolink_updating.txt`, and
+   `C:\Data\symbiolinkd_off.txt` when it is not there (any daemon, even
+   0.6.0, then exits at start); both go when it finishes. A daemon that
+   finds the mark with no updater running (reboot mid-update) removes it,
+   and the off switch when the mark says the updater set it.
+2. while the updater runs and the mark exists, symbiolinkd does not start
+   and a running one quits within 1 s; the app exits at start.
+3. the updater kills symbiolinkd on every poll, gives the app (all
+   instances) and the relay 30 s, kills them, and installs only after all
+   three stayed gone for 2 s (else it installs nothing); kill-app is NOT
+   allowed in the install, and "file in use" (-30477) gets one retry after
+   stopping everything again.
+4. it removes the marks, starts the app unless the installer's
+   `--runinstall` already did, and starts symbiolinkd.
+
+The app keeps itself to one process with a global mutex
+(`_symbiolink.claim_instance`) and leaves for an update with
+`_symbiolink.kill_self` (`kill_proc` refuses the own process).
 
 **Wi-Fi.** The daemon starts the saved access point
 (`C:\Data\symbiolink_ap.txt`, written by the app) with
