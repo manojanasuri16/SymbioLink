@@ -69,16 +69,19 @@ uv run symcast --fake        # a simulated phone, no hardware needed
 ## First run
 
 1. **Unlock the phone for development** (Open4All on), see the box above.
-2. **Put the SymbioLink app on the phone.** It is **one file** that already
-   contains the Python for S60 1.4.5 runtime, so there is nothing else to
-   install. The package carries it:
+2. **Put the SymbioLink app on the phone.** First install **Python for S60 1.4.5**
+   ([PythonForS60_1_4_5_3rdEd.sis](https://github.com/manojanasuri16/RetroArchive-files/releases/download/pys60-1.4.5-runtime/PythonForS60_1_4_5_3rdEd.sis), details on
+   [RetroArchive](https://manojanasuri16.github.io/RetroArchive/sdks/pys60-runtime/)); `SymbioLink.sis` does not include it (0.6.3+). The
+   package carries SymbioLink.sis:
    ```sh
    symdb sis-path        # prints where SymbioLink.sis is
    ```
    Copy it to the memory card (mass storage mode or a card reader) or send it
-   over Bluetooth, and open it in **Files** on the phone. The installer adds
-   Python for S60 too, or skips it when the phone already has it. If Python for
-   S60 is already installed, pick the **same drive** for SymbioLink. Later
+   over Bluetooth, and open it in **Files** on the phone. Pick the **same drive**
+   as Python for S60 for SymbioLink. **Upgrading from 0.6.2 or older**, which
+   embedded Python: if the install or `symdb install` fails with -30478
+   ("Update error"), uninstall SymbioLink once on the phone (keep Python for
+   S60), then install the new SymbioLink.sis. Later
    updates can go over the link itself:
    `symdb install-app`, then open **Files > Phone memory > SymbioLink.sis**.
 3. **USB cable only, once per PC (Linux):**
@@ -237,9 +240,9 @@ Open issues are tracked in [docs/CHECKLIST.md](docs/CHECKLIST.md) ("0.6.x open i
   (FP1 and 5th Edition need their own platform adapter - see
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#platforms)). Verified on firmware
   10.045 (RM-348).
-- **Python for S60 1.4.5**: bundled. `SymbioLink.sis` embeds Nokia's
-  `PythonForS60_1_4_5_3rdEd.sis` unchanged; the installer skips it when that
-  version is already on the phone. The script shell is not needed.
+- **Requirements: Python for S60 1.4.5. Install it first:**
+  [PythonForS60_1_4_5_3rdEd.sis](https://github.com/manojanasuri16/RetroArchive-files/releases/download/pys60-1.4.5-runtime/PythonForS60_1_4_5_3rdEd.sis) (not bundled since 0.6.3; the installer
+  warns if it is missing). The script shell is not needed.
 - Wi-Fi, for the Wi-Fi transport. The phone picks the access point when the
   server binds its socket. The USB transport does not need Wi-Fi.
 - For USB: the phone's connection mode set to **PC Suite**.
@@ -520,8 +523,7 @@ Building the phone package, tests and releasing: see
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The Python for S60 1.4.5 runtime bundled in
-`SymbioLink.sis` is Nokia's, released as open source under the Apache License
-2.0 (see [phone/vendor/README.md](phone/vendor/README.md)); it is included
-unchanged. The S60 SDK and the Symbian toolchain keep their own licences and
+MIT, see [LICENSE](LICENSE). The Python for S60 1.4.5 runtime SymbioLink needs
+is Nokia's, released as open source under the Apache License 2.0; it is not
+included in `SymbioLink.sis` and is installed separately. The S60 SDK and the Symbian toolchain keep their own licences and
 are not redistributed here.

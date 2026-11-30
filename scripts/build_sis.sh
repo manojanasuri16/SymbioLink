@@ -3,8 +3,10 @@
 # bundled in the Python package (symdb install-app / symdb sis-path / symdb
 # install). dist/ is left to `uv build` for the wheel and sdist.
 #
-#   SymbioLink.sis          full bundle: app + Python for S60 runtime + updater
-#                           (first installs, from a memory card or install-app)
+#   SymbioLink.sis          the app package (first installs, from a memory card
+#                           or install-app); same as SymbioLink-app.sis. The
+#                           Python for S60 1.4.5 runtime is NOT bundled (0.6.3+):
+#                           install it first, the package depends on 0x2000b1a0
 #   SymbioLink-app.sis      the app package alone, no embedded packages (what
 #                           a self-update hands to the updater)
 #   SymbioLink-updater.sis  the updater package 0xE7A3D5F9 alone (symdb
@@ -23,10 +25,8 @@
 # ENSYMBLE=/path/to/ensymble.py.
 #
 # The package is self-signed (valid 2008-2037, so it also installs while the
-# phone's clock is wrong). It is ONE file: the app plus the Python for S60
-# 1.4.5 runtime (phone/vendor/, Nokia, Apache 2.0), merged with ensymble
-# mergesis. The embedded runtime keeps its own UID, version and signature; the
-# phone's installer skips it when that version is already installed.
+# phone's clock is wrong). The Python for S60 1.4.5 runtime is a separate
+# install (https://manojanasuri16.github.io/RetroArchive/sdks/pys60-runtime/).
 set -e
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -48,8 +48,6 @@ VERSION=$(sed -n "s/^VERSION = 'symbiolink \([0-9.]*\)'.*/\1/p" \
 echo "building SymbioLink $VERSION"
 OUT="$ROOT/src/symbiolink/data/SymbioLink.sis"
 APPONLY="$ROOT/src/symbiolink/data/SymbioLink-app.sis"
-RUNTIME=${PYS60_SIS:-$ROOT/phone/vendor/PythonForS60_1_4_5_3rdEd.sis}
-[ -f "$RUNTIME" ] || { echo "missing $RUNTIME (Python for S60 1.4.5 runtime, set PYS60_SIS)" >&2; exit 1; }
 mkdir -p "$ROOT/build/app" "$(dirname "$OUT")" "$ROOT/cert"
 rm -rf "$ROOT/build/app"
 mkdir -p "$ROOT/build/app"
@@ -173,7 +171,6 @@ fi
 UPDATER_VERSION=0.6.1
 UPDATER_SIS="$ROOT/src/symbiolink/data/SymbioLink-updater.sis"
 UPDATER_EXE="$ROOT/phone/native/out/symbiolink_updater.exe"
-EMBED="$RUNTIME"
 if [ -f "$UPDATER_EXE" ]; then
     rm -rf "$ROOT/build/updater"
     mkdir -p "$ROOT/build/updater/sys/bin"
@@ -197,14 +194,11 @@ else
     rm -f "$UPDATER_SIS"
 fi
 
-# One installer: the app is the outer package, with the Python for S60
-# runtime embedded.
-"$PY2" "$ENSYMBLE" mergesis \
-    --cert="$ROOT/cert/symbiolink_cert.pem" \
-    --privkey="$ROOT/cert/symbiolink_key.pem" \
-    "$APPONLY" $EMBED "$OUT" </dev/null
+# SymbioLink.sis is the app package itself: no embedded Python runtime (the
+# user installs Python for S60 1.4.5 first; py2sis declares the dependency).
+cp "$APPONLY" "$OUT"
 
-echo "built src/symbiolink/data/SymbioLink.sis (app + Python for S60 1.4.5 runtime)"
+echo "built src/symbiolink/data/SymbioLink.sis (app only; needs Python for S60 1.4.5)"
 echo "built src/symbiolink/data/SymbioLink-app.sis (app only, for self-updates)"
 [ -f "$UPDATER_SIS" ] && echo "built src/symbiolink/data/SymbioLink-updater.sis (updater $UPDATER_VERSION)"
 ls -l "$ROOT"/src/symbiolink/data/*.sis

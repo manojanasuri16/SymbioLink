@@ -31,7 +31,7 @@ try:
 except Exception:
     DEVICE = None
 
-VERSION = 'symbiolink 0.6.2'
+VERSION = 'symbiolink 0.6.3'
 PORT = 47020                 # default; Options > Port can change it
 PORT_FILE = 'C:\\Data\\symbiolink_port.txt'   # also read by symbiolink_usb.exe
 # Self-update (symbiolink_updater.exe, docs/ARCHITECTURE.md): its mark file

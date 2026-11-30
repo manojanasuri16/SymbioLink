@@ -170,6 +170,8 @@ INSTALL_TEMP = None
 UPDATER_UID = "e7a3d5f9"
 UPDATER_TEMP = None
 APP_ONLY_NAME = "SymbioLink-app.sis"
+# SymbioLink.sis no longer embeds the runtime (0.6.3+): users install it first.
+PYS60_URL = "https://manojanasuri16.github.io/RetroArchive/sdks/pys60-runtime/"
 UPDATER_NAME = "SymbioLink-updater.sis"
 # pkg.install results that still leave a usable updater on the phone:
 # 0 ok, KErrAlreadyExists, KSWInstUpgradeError (same or newer already there).
@@ -670,6 +672,8 @@ def cmd_install_app(args):
     finally:
         dev.close()
     print("pushed SymbioLink.sis -> %s (%d bytes)" % (remote, sent))
+    print("needs Python for S60 1.4.5 on the phone; install it first if missing:\n  %s"
+          % PYS60_URL)
     if remote.upper().startswith("C:\\DATA\\"):
         print("open Files > Phone memory > %s on the phone to install"
               % remote[len("C:\\Data\\"):])
