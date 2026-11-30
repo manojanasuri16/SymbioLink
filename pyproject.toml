@@ -48,8 +48,13 @@ path = "src/symbiolink/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/symbiolink"]
-# SymbioLink.sis is a build artifact (ignored by *.sis); ship it anyway.
-artifacts = ["src/symbiolink/data/SymbioLink.sis"]
+# The SIS files are build artifacts (ignored by *.sis); ship them anyway:
+# full bundle, app-only (self-update) and updater-only.
+artifacts = [
+    "src/symbiolink/data/SymbioLink.sis",
+    "src/symbiolink/data/SymbioLink-app.sis",
+    "src/symbiolink/data/SymbioLink-updater.sis",
+]
 
 [tool.hatch.build.targets.sdist]
 include = [
@@ -61,7 +66,11 @@ include = [
     "/LICENSE",
     "/pyproject.toml",
 ]
-artifacts = ["src/symbiolink/data/SymbioLink.sis"]
+artifacts = [
+    "src/symbiolink/data/SymbioLink.sis",
+    "src/symbiolink/data/SymbioLink-app.sis",
+    "src/symbiolink/data/SymbioLink-updater.sis",
+]
 
 [dependency-groups]
 dev = [

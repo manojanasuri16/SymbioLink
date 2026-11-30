@@ -1,10 +1,21 @@
 #!/bin/sh
-# Packages the device side into src/symbiolink/data/SymbioLink.sis, the copy
-# bundled in the Python package (symdb install-app / symdb sis-path). dist/ is
-# left to `uv build` for the wheel and sdist.
+# Packages the device side into three files in src/symbiolink/data/, all
+# bundled in the Python package (symdb install-app / symdb sis-path / symdb
+# install). dist/ is left to `uv build` for the wheel and sdist.
 #
-#   sh scripts/build_native.sh      # optional: the native _symbiolink.pyd
-#   sh scripts/build_sis.sh         # -> src/symbiolink/data/SymbioLink.sis
+#   SymbioLink.sis          full bundle: app + Python for S60 runtime + updater
+#                           (first installs, from a memory card or install-app)
+#   SymbioLink-app.sis      the app package alone, no embedded packages (what
+#                           a self-update hands to the updater)
+#   SymbioLink-updater.sis  the updater package 0xE7A3D5F9 alone (symdb
+#                           install puts it on the phone before a self-update)
+#
+# A self-update must never hand over a bundle that embeds the updater: the
+# installer closes the running updater (the install's own client) to replace
+# that package and the install aborts (0.5.1 on an N82).
+#
+#   sh scripts/build_native.sh      # optional: the native binaries
+#   sh scripts/build_sis.sh
 #
 # Needs Python 2 for ensymble (PyS60 apps are packaged by a Python 2 tool). By
 # default it uses the interpreter that ships with the RetroSend checkout next
@@ -12,8 +23,10 @@
 # ENSYMBLE=/path/to/ensymble.py.
 #
 # The package is self-signed (valid 2008-2037, so it also installs while the
-# phone's clock is wrong). It needs Python for S60 1.4.5 already installed on
-# the phone, as every PyS60 app does.
+# phone's clock is wrong). It is ONE file: the app plus the Python for S60
+# 1.4.5 runtime (phone/vendor/, Nokia, Apache 2.0), merged with ensymble
+# mergesis. The embedded runtime keeps its own UID, version and signature; the
+# phone's installer skips it when that version is already installed.
 set -e
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -34,6 +47,9 @@ VERSION=$(sed -n "s/^VERSION = 'symbiolink \([0-9.]*\)'.*/\1/p" \
 
 echo "building SymbioLink $VERSION"
 OUT="$ROOT/src/symbiolink/data/SymbioLink.sis"
+APPONLY="$ROOT/src/symbiolink/data/SymbioLink-app.sis"
+RUNTIME=${PYS60_SIS:-$ROOT/phone/vendor/PythonForS60_1_4_5_3rdEd.sis}
+[ -f "$RUNTIME" ] || { echo "missing $RUNTIME (Python for S60 1.4.5 runtime, set PYS60_SIS)" >&2; exit 1; }
 mkdir -p "$ROOT/build/app" "$(dirname "$OUT")" "$ROOT/cert"
 rm -rf "$ROOT/build/app"
 mkdir -p "$ROOT/build/app"
@@ -71,6 +87,34 @@ else
     echo "note: no symbiolink_usb.exe (run scripts/build_native.sh); no USB cable transport"
 fi
 
+# Any drive: symbiolink_rscfix.exe (UID 0xE7A3D5FA), run once by the installer,
+# copies appuifw's resource file onto SymbioLink's drive. PyS60 1.4.5 loads it
+# from the APP's drive, so without it SymbioLink on E: with Python on C: (or
+# the other way round) closes at once. Needs an unlocked phone (Open4All).
+if [ -f "$ROOT/phone/native/out/symbiolink_rscfix.exe" ]; then
+    mkdir -p "$ROOT/build/app/extras/sys/bin" "$ROOT/build/app/extras/resource/symbiolink"
+    cp "$ROOT/phone/native/out/symbiolink_rscfix.exe" "$ROOT/build/app/extras/sys/bin/"
+    cp "$ROOT/phone/vendor/rscfix/appuifwmodule.rsc" "$ROOT/build/app/extras/resource/symbiolink/"
+    EXTRAS="--extrasdir=extras"
+    echo "including symbiolink_rscfix.exe (install on any drive)"
+else
+    echo "note: no symbiolink_rscfix.exe: SymbioLink must go on Python's drive"
+fi
+
+# Start at boot: a STARTUP_ITEM_INFO resource in the startup list import
+# folder. Not ensymble's --autostart: with the default --drive=any that one
+# writes "!:\sys\bin\..." literally into the resource. The path below has no
+# drive letter so the loader searches \sys\bin on every drive. The installer
+# only picks the resource up from the drive it lands on, so boot start is
+# reliable when SymbioLink is installed to C: (symdb install --drive C).
+# The app checks C:\Data\symbiolink_boot_off.txt and exits at boot when it
+# exists (menu "Start at boot on/off", op sys.bootstart).
+EXE_NAME="SymbioLink_0x$(echo $UID_APP | sed 's/^0x//' | tr 'A-F' 'a-f').exe"
+mkdir -p "$ROOT/build/app/extras/private/101f875a/import"
+"$PY2" "$HERE/make_startup_rsc.py" "$ENSYMBLE" "\\sys\\bin\\$EXE_NAME" \
+    "$ROOT/build/app/extras/private/101f875a/import/[$(echo $UID_APP | sed 's/^0x//' | tr 'A-F' 'a-f')].rsc"
+EXTRAS="--extrasdir=extras"
+
 if [ ! -f "$ROOT/cert/symbiolink_key.pem" ]; then
     openssl req -x509 -newkey rsa:1024 -sha1 -nodes \
         -not_before 20080101000000Z -not_after 20371231000000Z \
@@ -82,21 +126,67 @@ if [ ! -f "$ROOT/cert/symbiolink_key.pem" ]; then
 fi
 
 # Capabilities: the user-grantable set plus SwEvent for key injection
-# (_symbiolink.pyd inject_key). SwEvent is a system capability: self-signed it
-# installs only on a patched (Open4All) phone or with a developer certificate.
-"$PY2" "$ENSYMBLE" py2sis \
+# (_symbiolink.pyd inject_key), TrustedUI for the silent installer
+# (RSWInstSilentLauncher) and PowerMgmt for killing other processes. These are
+# system capabilities: self-signed they install only on a patched (Open4All)
+# phone or with a developer certificate. --runinstall starts the app when the
+# installer finishes, so a self-update (symdb install SymbioLink.sis) comes
+# back on its own.
+"$PY2" "$HERE/py2sis_rscfix.py" "$(dirname "$ENSYMBLE")" \
     --uid=$UID_APP \
     --appname=SymbioLink \
     --version="$VERSION" \
     --caption=SymbioLink \
     --shortcaption=SymLink \
     --vendor=SymbioLink \
-    --caps=NetworkServices+LocalServices+ReadUserData+WriteUserData+UserEnvironment+SwEvent \
+    --caps=NetworkServices+LocalServices+ReadUserData+WriteUserData+UserEnvironment+SwEvent+TrustedUI+PowerMgmt \
     --heapsize=4k,8M \
+    --runinstall \
     $EXTRAS \
     --cert="$ROOT/cert/symbiolink_cert.pem" \
     --privkey="$ROOT/cert/symbiolink_key.pem" \
-    "$ROOT/build/app" "$OUT" </dev/null
+    "$ROOT/build/app" "$APPONLY" </dev/null
 
-echo "built src/symbiolink/data/SymbioLink.sis"
-ls -l "$OUT"
+# symbiolink_updater.exe in its OWN package (UID 0xE7A3D5F9): the self-update
+# helper must not be part of the SymbioLink package, or installing SymbioLink
+# would have to replace the updater while it runs. The installer skips an
+# embedded package whose version is already installed, so bump
+# UPDATER_VERSION only when the updater itself changes.
+UPDATER_VERSION=0.5.3
+UPDATER_SIS="$ROOT/src/symbiolink/data/SymbioLink-updater.sis"
+UPDATER_EXE="$ROOT/phone/native/out/symbiolink_updater.exe"
+EMBED="$RUNTIME"
+if [ -f "$UPDATER_EXE" ]; then
+    rm -rf "$ROOT/build/updater"
+    mkdir -p "$ROOT/build/updater/sys/bin"
+    cp "$UPDATER_EXE" "$ROOT/build/updater/sys/bin/"
+    "$PY2" "$ENSYMBLE" simplesis \
+        --uid=0xE7A3D5F9 \
+        --version="$UPDATER_VERSION" \
+        --caption="SymbioLink updater" \
+        --vendor=SymbioLink \
+        --cert="$ROOT/cert/symbiolink_cert.pem" \
+        --privkey="$ROOT/cert/symbiolink_key.pem" \
+        "$ROOT/build/updater" "$UPDATER_SIS" </dev/null
+    rm -f "$ROOT/build/SymbioLinkUpdater.sis" "$ROOT/build/SymbioLink-app-only.sis"
+    # NOT embedded in the bundle: an embedded package becomes part of the
+    # SymbioLink package, and a later app-only self-update then makes the
+    # installer remove it while it runs the install (-30478 on an N82).
+    # symdb install puts the updater on the phone on its own first.
+    echo "including SymbioLinkUpdater.sis $UPDATER_VERSION (symbiolink_updater.exe, UID 0xE7A3D5F9)"
+else
+    echo "note: no symbiolink_updater.exe (run scripts/build_native.sh); no self-update helper"
+    rm -f "$UPDATER_SIS"
+fi
+
+# One installer: the app is the outer package, with the Python for S60
+# runtime embedded.
+"$PY2" "$ENSYMBLE" mergesis \
+    --cert="$ROOT/cert/symbiolink_cert.pem" \
+    --privkey="$ROOT/cert/symbiolink_key.pem" \
+    "$APPONLY" $EMBED "$OUT" </dev/null
+
+echo "built src/symbiolink/data/SymbioLink.sis (app + Python for S60 1.4.5 runtime)"
+echo "built src/symbiolink/data/SymbioLink-app.sis (app only, for self-updates)"
+[ -f "$UPDATER_SIS" ] && echo "built src/symbiolink/data/SymbioLink-updater.sis (updater $UPDATER_VERSION)"
+ls -l "$ROOT"/src/symbiolink/data/*.sis

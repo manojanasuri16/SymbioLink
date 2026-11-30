@@ -221,6 +221,68 @@ class S60v3Platform(object):
         if rc != 0:
             raise Unsupported('send_char failed rc=%d' % rc)
 
+    # ------------------------------------------- packages, apps, processes
+    def native_caps(self):
+        try:
+            return self.native.capabilities()
+        except Exception:
+            return ()
+
+    def _need(self, func, cap=None):
+        """The native function, or Unsupported with the reason."""
+        if self.native is None:
+            raise Unsupported('needs _symbiolink.pyd (%s)' % self.native_error)
+        if not hasattr(self.native, func):
+            raise Unsupported('_symbiolink.pyd is too old (no %s)' % func)
+        if cap and cap not in self.native_caps():
+            raise Unsupported('process lacks %s (reinstall the SIS on an '
+                              'Open4All phone)' % cap)
+        return getattr(self.native, func)
+
+    def native_capability(self, func, cap, what):
+        try:
+            self._need(func, cap)
+        except Unsupported, e:
+            state = 'unsupported'
+            if cap and str(e).find('lacks') >= 0:
+                state = 'blocked'
+            return {'state': state, 'detail': str(e)}
+        return {'state': 'ok', 'detail': what}
+
+    def install(self, path, drive, overwrite=1):
+        """0 or a negative Symbian / SW installer error code (blocks)."""
+        return self._need('install', 'TrustedUI')(unicode(path), drive, overwrite)
+
+    def uninstall(self, uidhex):
+        return self._need('uninstall', 'TrustedUI')(uidhex)
+
+    def apps(self):
+        res = self._need('apps')()
+        if type(res) is type(0):
+            raise Unsupported('RApaLsSession failed rc=%d' % res)
+        return res
+
+    def start_app(self, uidhex):
+        return self._need('start_app')(uidhex)
+
+    def procs(self):
+        return self._need('procs')()
+
+    def kill_proc(self, fullname):
+        return self._need('kill_proc', 'PowerMgmt')(unicode(fullname))
+
+    def start_updater(self, path, drive, uidhex):
+        """Starts symbiolink_updater.exe (raises when it is not installed)."""
+        import e32
+        e32.start_exe(u'symbiolink_updater.exe',
+                      u'%s %s %s' % (path, drive, uidhex))
+
+    def uptime_s(self):
+        try:
+            return int(self.native.uptime_s())
+        except Exception:
+            return -1
+
     # -------------------------------------------------------------------- misc
     def temp_path(self, name):
         for drive in ['D:\\', 'C:\\Data\\', 'E:\\', 'C:\\']:

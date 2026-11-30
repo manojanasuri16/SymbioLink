@@ -2,6 +2,8 @@
 
 import json
 import os
+import struct
+import zlib
 
 from . import proto
 from .transport import SerialTransport, TcpTransport, find_usb_ports
@@ -110,8 +112,132 @@ class Device:
         size = int(head.get("size", 0))
         return head, self.recv_data(size) if size else b""
 
+    # ------------------------------------------------- packages, apps, procs
+    def request_slow(self, op, timeout, **args):
+        """A request that may take long on the phone (installer, app list)."""
+        old = getattr(self.transport, "timeout", None)
+        if hasattr(self.transport, "settimeout"):
+            self.transport.settimeout(timeout)
+        try:
+            return self.request(op, **args)
+        finally:
+            if old is not None and hasattr(self.transport, "settimeout"):
+                self.transport.settimeout(old)
+
+    def install(self, remote_path, drive="C", uid=None, timeout=300.0):
+        args = {"path": remote_path, "drive": drive}
+        if uid:
+            args["uid"] = uid
+        return self.request_slow("pkg.install", timeout, **args)
+
+    def uninstall(self, uid, force=False, timeout=180.0):
+        args = {"uid": uid}
+        if force:
+            args["force"] = True
+        return self.request_slow("pkg.uninstall", timeout, **args)
+
+    def apps(self):
+        return self.request_slow("app.list", 60.0).get("apps", [])
+
+    def start_app(self, uid=None, name=None):
+        args = {"uid": uid} if uid else {"name": name}
+        return self.request_slow("app.start", 30.0, **args)
+
+    def procs(self):
+        return self.request("proc.list").get("procs", [])
+
+    def kill(self, uid=None, name=None, force=False):
+        args = {"uid": uid} if uid else {"name": name}
+        if force:
+            args["force"] = True
+        return self.request("proc.kill", **args)
+
+    def reboot(self):
+        return self.request("sys.reboot")
+
+    def bootstart(self, enable=None):
+        args = {} if enable is None else {"enable": bool(enable)}
+        return self.request("sys.bootstart", **args)
+
+    def log_read(self, path, offset=0, max_bytes=65536):
+        head = self.request("log.read", path=path, offset=offset, max=max_bytes)
+        size = int(head.get("size", 0))
+        return head, self.recv_data(size) if size else b""
+
+    def log_list(self):
+        return self.request("log.list").get("logs", [])
+
     def close(self):
         self.transport.close()
+
+
+def sis_package_uid(path):
+    """Package UID of a Symbian 9 SIS file as 8 hex digits, or None."""
+    with open(path, "rb") as fh:
+        head = fh.read(12)
+    if len(head) < 12 or head[:4] != bytes.fromhex("7a1a2010"):
+        return None
+    return "%08x" % int.from_bytes(head[8:12], "little")
+
+
+def _sis_field(data, pos):
+    """(type, data start, data end, next field) of the SISField at pos."""
+    ftype, flen = struct.unpack_from("<LL", data, pos)
+    hdr = 8
+    if flen & 0x80000000:
+        hi = struct.unpack_from("<L", data, pos + 8)[0]
+        flen = (flen & 0x7FFFFFFF) | (hi << 31)
+        hdr = 12
+    start = pos + hdr
+    end = start + flen
+    if end > len(data):
+        raise ValueError("SIS field runs past the end of the file")
+    return ftype, start, end, (end + 3) & ~3
+
+
+def sis_packages(path):
+    """Package UIDs in a Symbian 9 SIS file, outer package first, then every
+    embedded package (8 hex digits each). [] when the file is not a SIS or
+    its controller cannot be read.
+
+    Minimal parse: SISContents (12) -> SISCompressed (3) controller, inflated
+    with zlib; then every SISInfo field (14) whose first sub-field is a
+    SISUid (9) names one package. Embedded controllers sit in a SISArray
+    without their own type tag, but their SISInfo keeps its tag, so a scan
+    for the Info+Uid header pattern finds the outer and all embedded ones.
+    """
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if len(data) < 24 or data[:4] != bytes.fromhex("7a1a2010"):
+        return []
+    try:
+        ftype, start, end, _ = _sis_field(data, 16)
+        if ftype != 12:
+            return []
+        pos = start
+        ctrl = None
+        while pos + 8 <= end:
+            ftype, fstart, fend, pos = _sis_field(data, pos)
+            if ftype == 3:
+                algo = struct.unpack_from("<L", data, fstart)[0]
+                body = data[fstart + 12:fend]
+                ctrl = zlib.decompress(body) if algo == 1 else body
+                break
+        if ctrl is None:
+            return []
+    except (ValueError, struct.error, zlib.error):
+        return []
+    uids = []
+    needle = struct.pack("<LL", 9, 4)
+    at = ctrl.find(needle)
+    while at >= 0:
+        if at >= 8 and struct.unpack_from("<L", ctrl, at - 8)[0] == 14 \
+                and at + 12 <= len(ctrl):
+            uid = "%08x" % struct.unpack_from("<L", ctrl, at + 8)[0]
+            if uid not in uids:
+                uids.append(uid)
+        at = ctrl.find(needle, at + 1)
+    return uids
 
 
 def is_usb_spec(host):

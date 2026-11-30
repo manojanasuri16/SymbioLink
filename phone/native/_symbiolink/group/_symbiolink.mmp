@@ -4,11 +4,13 @@
 // The module is loaded into the PyS60 app process, so it must not require more
 // capabilities than the app itself has (a superset of the app's caps).
 // Screen capture needs none; SwEvent is for key injection (SimulateRawEvent /
-// SimulateKeyEvent), self-signable on an Open4All phone.
+// SimulateKeyEvent), TrustedUI for the silent installer
+// (RSWInstSilentLauncher), PowerMgmt for RProcess::Kill of other processes;
+// all self-signable on an Open4All phone.
 TARGET        _symbiolink.pyd
 TARGETTYPE    dll
 UID           0x1000008d 0xE7A3D5F7
-CAPABILITY    LocalServices NetworkServices ReadUserData WriteUserData UserEnvironment SwEvent
+CAPABILITY    LocalServices NetworkServices ReadUserData WriteUserData UserEnvironment SwEvent TrustedUI PowerMgmt
 VENDORID      0
 EPOCALLOWDLLDATA
 
@@ -17,13 +19,26 @@ SYSTEMINCLUDE \epoc32\include\python
 SYSTEMINCLUDE \epoc32\include\libc
 
 USERINCLUDE   ..\src
+// SW Installer Launcher API headers (swinstapi.h, SWInstDefs.h): not in the
+// base SDKs, scripts/build_native.sh unpacks them here from the S60 3.2 API
+// Plug-In Pack (SWInstallerLauncherAPI.zip).
+USERINCLUDE   ..\swinst
 
 SOURCEPATH    ..\src
 SOURCE        _symbiolink.cpp
 
+// silent install helper shared with symbiolink_updater.exe
+USERINCLUDE   ..\..\common
+SOURCEPATH    ..\..\common
+SOURCE        swisilent.cpp
+
 // python222.lib is PyS60 1.4.5 (Python 2.2); the rest are the WS session,
 // bitmap server and HAL APIs.
 LIBRARY       python222.lib euser.lib ws32.lib fbscli.lib hal.lib
+// apgrfx/apparc: app list and launch. swinstcli.dll (silent install) is
+// loaded at run time by ordinal, not linked, so the .pyd still loads on a
+// firmware without RSWInstSilentLauncher (see DoSwi in the source).
+LIBRARY       apgrfx.lib apparc.lib
 
 // the export list (init_symbiolink at ordinal 1) is ..\eabi\_symbiolink.def
 NOSTRICTDEF

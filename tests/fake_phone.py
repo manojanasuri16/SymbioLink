@@ -55,13 +55,30 @@ CAPS = {
     "input": {"state": "ok", "detail": "fake phone: keys are logged",
               "keys": sorted(KEYS), "text": True},
     "fs": {"state": "ok", "detail": "fake phone"},
-    "apps": {"state": "unsupported", "detail": "fake phone: not implemented"},
+    "apps": {"state": "ok", "detail": "fake phone"},
+    "processes": {"state": "ok", "detail": "fake phone"},
+    "kill": {"state": "ok", "detail": "fake phone"},
+    "install": {"state": "ok", "detail": "fake phone"},
+    "reboot": {"state": "unsupported", "detail": "fake phone: no restart API"},
+    "logs": {"state": "ok", "detail": "fake phone"},
+    "bootstart": {"state": "ok", "enabled": True, "detail": "fake phone"},
 }
+
+SELF_UID = "e7a3d601"
+FAKE_APPS = [
+    ("e7a3d601", "SymbioLink", "C:\\sys\\bin\\SymbioLink_0xe7a3d601.exe"),
+    ("10005901", "Clock", "Z:\\sys\\bin\\clock.exe"),
+    ("101f4cd2", "Messaging", "Z:\\sys\\bin\\mce.exe"),
+    ("10005a22", "Calculator", "Z:\\sys\\bin\\calcsoft.exe"),
+    ("2000b1a0", "Python", "C:\\sys\\bin\\Python_launcher.exe"),
+]
+CORE_PROCS = {"ekern", "efile", "estart", "sysap", "ewsrv", "starter"}
+FAKE_SIS_ERRORS = {"corrupt": (-30472, "KSWInstErrFileCorrupted: the SIS file is corrupt")}
 
 
 class FakePhone:
     def __init__(self, root, port=DEFAULT_PORT, announce=False, announce_port=ANNOUNCE_PORT,
-                 model="Fake N79", server="fake-phone 0.1.0"):
+                 model="Simulated phone", server="symbiolink simulator"):
         self.root = os.path.abspath(root)
         os.makedirs(self.root, exist_ok=True)
         self.port = port
@@ -78,6 +95,18 @@ class FakePhone:
         self.frame_no = 0
         self._send_lock = threading.Lock()
         self._stream = None      # threading.Event that stops the stream thread
+        self.installed = {}      # uid -> drive (pkg.install on the fake phone)
+        self.install_log = []    # (uid, size) of every pkg.install, in order
+        self.boot_enabled = True
+        self.started = time.time()
+        self.uptime_at_start = 30          # pretend it was started at boot
+        self.procs = [
+            ["ekern.exe[100041af]0001", "100041af", 400, 3],
+            ["EFile.exe[100039e3]0001", "100039e3", 350, 3],
+            ["SysAp.exe[100058f3]0001", "100058f3", 300, 3],
+            ["SymbioLink_0xe7a3d601[e7a3d601]0001", "e7a3d601", 350, 3],
+            ["symbiolink_usb.exe[e7a3d5f8]0001", "e7a3d5f8", 350, 3],
+        ]
 
     # ------------------------------------------------------------- lifecycle
     def local_path(self, remote):
@@ -209,6 +238,8 @@ class FakePhone:
             "model": self.model, "platform": "Symbian OS 9.3 (fake)",
             "screen": {"width": 240, "height": 320, "touch": False},
             "memory": {"ram_free": 64 * 1024 * 1024, "ram_total": 96 * 1024 * 1024},
+            "uptime_s": int(self.uptime_at_start + time.time() - self.started),
+            "started_at_boot": self.uptime_at_start < 120,
         })
 
     def op_battery(self, seq, args):
@@ -289,7 +320,7 @@ class FakePhone:
         img = Image.new("RGB", (240, 320), (16, 24, 48))
         d = ImageDraw.Draw(img)
         d.rectangle([0, 0, 239, 18], fill=(40, 60, 120))
-        d.text((4, 4), "Fake N79  frame %d" % n, fill=(255, 255, 255))
+        d.text((4, 4), "Simulated phone  frame %d" % n, fill=(255, 255, 255))
         x = (n * 7) % 220
         d.rectangle([x, 60, x + 20, 80], fill=(255, 200, 40))
         d.ellipse([100, 120 + (n % 40), 140, 160 + (n % 40)], fill=(80, 200, 255))
@@ -382,6 +413,160 @@ class FakePhone:
         self.texts.append(text)
         print("fake phone: text %r" % text, flush=True)
         self.send_json(proto.TYPE_RES, seq, {"ok": True, "sent": len(text)})
+
+    # ------------------------------------------------- packages, apps, procs
+    def op_pkg_install(self, seq, args):
+        path = args.get("path") or ""
+        target = self.local_path(path)
+        if not os.path.isfile(target):
+            raise ValueError("no such file: %s" % path)
+        with open(target, "rb") as fh:
+            head = fh.read(12)
+        uid = None
+        if len(head) == 12 and head[:4] == bytes.fromhex("7a1a2010"):
+            uid = "%08x" % int.from_bytes(head[8:12], "little")
+        drive = (args.get("drive") or "C").upper()
+        if drive not in ("C", "E"):
+            raise ValueError("drive must be C or E")
+        out = {"ok": True, "path": path, "drive": drive, "uid": uid}
+        self.install_log.append((uid, os.path.getsize(target)))
+        if uid == SELF_UID:
+            detail = "handing over to the updater, reconnect in ~40 s"
+            out.update({"self": True, "reconnect_after": 40, "detail": detail,
+                        "message": detail})
+        elif uid is None:
+            out.update({"ok": False, "code": -30472,
+                        "result": FAKE_SIS_ERRORS["corrupt"][1]})
+        else:
+            self.installed[uid] = drive
+            out.update({"code": 0, "result": "ok"})
+        self.send_json(proto.TYPE_RES, seq, out)
+
+    def op_pkg_uninstall(self, seq, args):
+        uid = str(args.get("uid") or "").lower().replace("0x", "").rjust(8, "0")
+        if uid == SELF_UID and not args.get("force"):
+            raise ValueError("refusing to uninstall SymbioLink itself (pass force to do it anyway)")
+        if uid in self.installed:
+            del self.installed[uid]
+            out = {"ok": True, "uid": uid, "code": 0, "result": "ok"}
+        else:
+            out = {"ok": False, "uid": uid, "code": -1, "result": "KErrNotFound"}
+        self.send_json(proto.TYPE_RES, seq, out)
+
+    def _apps(self):
+        return list(FAKE_APPS) + [(u, "Installed %s" % u, "%s:\\sys\\bin\\app_%s.exe" % (d, u))
+                                  for u, d in sorted(self.installed.items())]
+
+    def op_app_list(self, seq, args):
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "apps": [
+            {"uid": u, "caption": c, "exe": e} for u, c, e in self._apps()]})
+
+    def op_app_start(self, seq, args):
+        uid = args.get("uid")
+        if not uid:
+            name = (args.get("name") or "").lower()
+            hits = [u for u, c, e in self._apps() if name in c.lower()]
+            if len(hits) != 1:
+                raise ValueError("no app called %r" % name if not hits else
+                                 "%r matches %d apps, use the uid" % (name, len(hits)))
+            uid = hits[0]
+        uid = str(uid).lower().replace("0x", "").rjust(8, "0")
+        apps = {u: (c, e) for u, c, e in self._apps()}
+        if uid not in apps:
+            self.send_json(proto.TYPE_RES, seq, {"ok": False, "uid": uid, "code": -1,
+                                                 "result": "KErrNotFound"})
+            return
+        exe = apps[uid][1].rsplit("\\", 1)[-1]
+        name = "%s[%s]0001" % (exe, uid)
+        if not any(p[0] == name and p[3] == 3 for p in self.procs):
+            self.procs.append([name, uid, 350, 3])
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "uid": uid, "code": 0, "result": "ok"})
+
+    def op_proc_list(self, seq, args):
+        names = {0: "kill", 1: "terminate", 2: "panic", 3: "running"}
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "procs": [
+            {"name": n, "sid": s, "priority": pr, "exit_type": names[e], "running": e == 3,
+             "self": s == SELF_UID} for n, s, pr, e in self.procs]})
+
+    def op_proc_kill(self, seq, args):
+        uid = args.get("uid")
+        name = (args.get("name") or "").lower()
+        if name.endswith(".exe"):
+            name = name[:-4]
+        # also by app caption or the exe file name from the app list
+        names = {name}
+        uids = set()
+        if name:
+            for u, c, e in self._apps():
+                base = e.rsplit("\\", 1)[-1].lower()
+                if base.endswith(".exe"):
+                    base = base[:-4]
+                if base == name or c.lower() == name:
+                    names.add(base)
+                    uids.add(u)
+        killed = []
+        for p in self.procs:
+            if p[3] != 3:
+                continue
+            base = p[0].split("[")[0].lower()
+            if base.endswith(".exe"):
+                base = base[:-4]
+            hit = ((p[1] == str(uid).lower().replace("0x", "").rjust(8, "0")) if uid
+                   else (base in names or p[1] in uids))
+            if not hit:
+                continue
+            if p[1] == SELF_UID:
+                raise ValueError("refusing to kill the SymbioLink server itself")
+            if base in CORE_PROCS and not args.get("force"):
+                raise ValueError("%s is a core system process (use force)" % p[0])
+            p[3] = 0
+            killed.append(p[0])
+        if not killed:
+            raise ValueError("no running process matches")
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "killed": killed})
+
+    def op_sys_reboot(self, seq, args):
+        raise ValueError("reboot not available: no restart API in the public S60 3rd SDKs")
+
+    def op_sys_bootstart(self, seq, args):
+        if "enable" in args:
+            self.boot_enabled = bool(args["enable"])
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "enabled": self.boot_enabled,
+                                             "detail": "fake phone"})
+
+    def op_log_read(self, seq, args):
+        path = args.get("path") or ""
+        target = self.local_path(path)
+        if not os.path.isfile(target):
+            raise ValueError("no such file: %s" % path)
+        total = os.path.getsize(target)
+        offset = int(args.get("offset") or 0)
+        limit = int(args.get("max") or 65536)
+        limit = 65536 if limit <= 0 or limit > 65536 else limit
+        if offset < 0:
+            offset = max(0, total + offset)
+        if offset > total:
+            offset = 0
+        with open(target, "rb") as fh:
+            fh.seek(offset)
+            data = fh.read(limit)
+        self.send_json(proto.TYPE_RES, seq, {
+            "ok": True, "path": path, "offset": offset + len(data), "start": offset,
+            "size": len(data), "file_size": total})
+        if data:
+            self.send_frame(proto.TYPE_DATA, seq, data)
+
+    def op_log_list(self, seq, args):
+        logs = []
+        for drive in ("E:\\", "C:\\Data\\", "C:\\"):
+            folder = self.local_path(drive)
+            if not os.path.isdir(folder):
+                continue
+            for name in sorted(os.listdir(folder)):
+                if name.lower().endswith("_log.txt"):
+                    logs.append({"path": drive + name,
+                                 "size": os.path.getsize(os.path.join(folder, name))})
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "logs": logs})
 
 
 def main(argv=None):

@@ -41,6 +41,11 @@ class TcpTransport:
             pass
         return self
 
+    def settimeout(self, timeout):
+        self.timeout = timeout
+        if self.sock is not None:
+            self.sock.settimeout(timeout)
+
     def recv(self, n):
         return self.sock.recv(n)
 

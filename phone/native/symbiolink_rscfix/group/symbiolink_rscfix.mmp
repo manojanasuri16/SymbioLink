@@ -1,0 +1,16 @@
+// symbiolink_rscfix.exe: run by the installer, puts appuifwmodule.rsc on the
+// app's drive so SymbioLink starts from either drive whatever drive Python
+// for S60 is on (see ../src/rscfix.cpp)
+TARGET          symbiolink_rscfix.exe
+TARGETTYPE      exe
+UID             0 0xE7A3D5FA
+CAPABILITY      NONE
+VENDORID        0
+EPOCSTACKSIZE   0x5000
+
+SOURCEPATH      ..\src
+SOURCE          rscfix.cpp
+
+SYSTEMINCLUDE   \epoc32\include
+
+LIBRARY         euser.lib efsrv.lib

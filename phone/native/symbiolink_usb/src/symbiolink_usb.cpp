@@ -28,15 +28,38 @@ _LIT(KMutexName, "symbiolink_usb_E7A3D5F8");
 _LIT(KCsy, "ECACM");
 _LIT(KLog1, "E:\\symbiolink_usb_log.txt");
 _LIT(KLog2, "C:\\Data\\symbiolink_usb_log.txt");
-_LIT8(KVersion, "symbiolink_usb 0.4.4");
+_LIT8(KVersion, "symbiolink_usb 0.5.8");
 
-const TInt KServerPort = 47020;
+static RFs* gFs = NULL;
+const TInt KDefaultPort = 47020;
+// The app's TCP port: 47020 unless the user set another in SymbioLink
+// (Options > Port), which writes it to this file.
+_LIT(KPortFile, "C:\\Data\\symbiolink_port.txt");
+
+static TInt ServerPort()
+{
+    TInt port = KDefaultPort;
+    if (!gFs)
+        return port;
+    RFile f;
+    if (f.Open(*gFs, KPortFile, EFileRead | EFileShareReadersOnly) != KErrNone)
+        return port;
+    TBuf8<16> buf;
+    if (f.Read(buf) == KErrNone) {
+        TLex8 lex(buf);
+        lex.SkipSpace();
+        TInt v = 0;
+        if (lex.Val(v) == KErrNone && v >= 1024 && v <= 65535)
+            port = v;
+    }
+    f.Close();
+    return port;
+}
 const TInt KRetryUs = 2000000;
 const TInt KBufLen = 2048;
 const TInt KSerialWriteTimeoutUs = 10000000;
 
 // ------------------------------------------------------------------ logging
-static RFs* gFs = NULL;
 static TInt gLogChoice = -1;   // -1 unknown, 0 = E:, 1 = C:\Data
 
 static TInt AppendTo(const TDesC& aPath, const TDesC8& aLine)
@@ -322,7 +345,8 @@ void CRelay::CloseSerial()
 
 TBool CRelay::OpenSocket()
 {
-    TInetAddr addr(INET_ADDR(127, 0, 0, 1), KServerPort);
+    const TInt port = ServerPort();
+    TInetAddr addr(INET_ADDR(127, 0, 0, 1), port);
     TRequestStatus st;
 
     // 1) plain socket, no RConnection (loopback should not need an IAP)
@@ -330,7 +354,7 @@ TBool CRelay::OpenSocket()
     if (err == KErrNone) {
         iSock.Connect(addr, st);
         User::WaitForRequest(st);
-        Log(_L8("tcp connect 127.0.0.1:%d plain err=%d"), KServerPort, st.Int());
+        Log(_L8("tcp connect 127.0.0.1:%d plain err=%d"), port, st.Int());
         if (st.Int() == KErrNone) {
             iSockOpen = ETrue;
             return ETrue;
@@ -458,6 +482,42 @@ void CSockReader::RunL() { iRelay.OnSocket(iStatus.Int(), iBuf); }
 void CSignalWatcher::RunL() { iRelay.OnSignals(iStatus.Int(), iSignals); }
 
 // -------------------------------------------------------------------- main
+// Watchdog: the relay only makes sense while the SymbioLink app runs. When the
+// app's process (SID 0xE7A3D601) is gone for two checks in a row, stop, so an
+// upgrade can replace this exe without "Unable to delete file".
+const TUint32 KAppSid = 0xE7A3D601;
+static TInt gAppMisses = 0;
+
+static TBool AppRunning()
+{
+    TFindProcess finder(_L("*"));
+    TFullName name;
+    while (finder.Next(name) == KErrNone) {
+        RProcess p;
+        if (p.Open(finder) != KErrNone)
+            continue;
+        TBool hit = (p.SecureId().iId == KAppSid && p.ExitType() == EExitPending);
+        p.Close();
+        if (hit)
+            return ETrue;
+    }
+    return EFalse;
+}
+
+static TInt WatchApp(TAny*)
+{
+    if (AppRunning()) {
+        gAppMisses = 0;
+        return 1;
+    }
+    if (++gAppMisses >= 2) {
+        Log(_L8("SymbioLink app not running, relay exits"));
+        CActiveScheduler::Stop();
+        return 0;
+    }
+    return 1;
+}
+
 static void MainL()
 {
     RMutex mutex;
@@ -477,8 +537,12 @@ static void MainL()
     CRelay* relay = CRelay::NewL();
     CleanupStack::PushL(relay);
     relay->Begin();
+    CPeriodic* watch = CPeriodic::NewL(CActive::EPriorityIdle);
+    CleanupStack::PushL(watch);
+    watch->Start(5000000, 5000000, TCallBack(WatchApp, NULL));
     CActiveScheduler::Start();
 
+    CleanupStack::PopAndDestroy(watch);
     CleanupStack::PopAndDestroy(relay);
     CleanupStack::PopAndDestroy(sched);
     CleanupStack::PopAndDestroy(&mutex);

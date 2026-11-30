@@ -24,9 +24,9 @@ symdb shell info
 symcast --usb                # mirror and control the phone
 ```
 
-> **Needs a hacked phone for full functionality.** The phone app asks for
+> **Full functionality needs a developer-unlocked phone.** The phone app asks for
 > `SwEvent` (key control) and `CommDD` (USB cable), which a stock phone will
-> not grant, so an unhacked phone refuses the install. Turn on **Open4All**
+> not grant, so a stock phone refuses the install. Turn on **Open4All**
 > (RomPatcher+) or use a developer certificate first:
 > [unlock guide](https://manojanasuri16.github.io/RetroArchive/guides/unlock-n79/),
 > [symbian-unlock-guide](https://github.com/manojanasuri16/symbian-unlock-guide).
@@ -68,22 +68,24 @@ uv run symcast --fake        # a simulated phone, no hardware needed
 
 ## First run
 
-1. **Hack the phone** (Open4All on), see the box above.
-2. **Install Python for S60 1.4.5** on the phone (interpreter + script shell
-   for S60 3rd Edition), like every PyS60 app.
-3. **Put the SymbioLink app on the phone.** The package carries it:
+1. **Unlock the phone for development** (Open4All on), see the box above.
+2. **Put the SymbioLink app on the phone.** It is **one file** that already
+   contains the Python for S60 1.4.5 runtime, so there is nothing else to
+   install. The package carries it:
    ```sh
    symdb sis-path        # prints where SymbioLink.sis is
    ```
    Copy it to the memory card (mass storage mode or a card reader) or send it
-   over Bluetooth, and open it in **Files** on the phone. Install it on the
-   **same drive as Python for S60**. Later updates can go over the link itself:
+   over Bluetooth, and open it in **Files** on the phone. The installer adds
+   Python for S60 too, or skips it when the phone already has it. If Python for
+   S60 is already installed, pick the **same drive** for SymbioLink. Later
+   updates can go over the link itself:
    `symdb install-app`, then open **Files > Phone memory > SymbioLink.sis**.
-4. **USB cable only, once per PC (Linux):**
+3. **USB cable only, once per PC (Linux):**
    ```sh
    symdb setup-udev --install   # shows the rule, asks, then installs it
    ```
-5. **Open SymbioLink on the phone** and leave it running (press End to go to
+4. **Open SymbioLink on the phone** and leave it running (press End to go to
    the home screen; it keeps running). Then:
    ```sh
    symcast --usb              # phone in PC Suite mode, over the cable
@@ -95,6 +97,12 @@ uv run symcast --fake        # a simulated phone, no hardware needed
 
 Connect once (`symdb connect ...`) and the phone is remembered; `-s DEVICE`
 picks one per command (`-s 192.168.1.20`, `-s usb`, `-s usb:/dev/ttyACM1`).
+
+The 0.5.0 rows (install, uninstall, pm list, start, ps, kill, logcat, reboot,
+wait-for-device, bootstart) **need a developer-unlocked (Open4All) phone**: since 0.5.0 the
+SIS asks for the system capabilities TrustedUI and PowerMgmt (plus SwEvent), so
+it no longer installs on a stock phone. They are implemented and tested
+against the fake phone; hardware test pending (docs/CHECKLIST.md).
 
 | adb (Android) | symdb (Symbian) | Notes |
 |---|---|---|
@@ -112,11 +120,20 @@ picks one per command (`-s 192.168.1.20`, `-s usb`, `-s usb:/dev/ttyACM1`).
 | `adb shell input keyevent KEYCODE_MENU` | `symdb input key menu` | keys: `up down left right select lsk rsk call end menu clear 0-9 star hash` |
 | `adb shell input text "hello"` | `symdb input text hello` | |
 | `adb exec-out screencap -p > s.png` | `symdb screencap s.jpg` | JPEG, full 240x320 |
-| `adb install app.apk` | `symdb install-app` | pushes the bundled SymbioLink.sis; you confirm on the phone (no silent install on Symbian) |
+| `adb install app.apk` | `symdb install app.sis [--drive C\|E]` | silent (`RSWInstSilentLauncher`): pushes to `C:\Data\symdb_install.sis`, installs, deletes the copy. Installing SymbioLink itself hands over to `symbiolink_updater.exe` and waits for the new version (see *Self-update*). **Needs a developer-unlocked phone** (TrustedUI) |
+| `adb uninstall pkg` | `symdb uninstall 0x2000ABCD` | silent, by package UID. **Needs a developer-unlocked phone** |
+| `adb shell pm list packages` | `symdb shell pm list [FILTER]` | UID, caption, exe path (`RApaLsSession`) |
+| `adb shell am start -n ...` | `symdb shell start <uid\|name>` (or `shell am start`) | `RApaLsSession::StartApp` |
+| `adb shell ps` | `symdb shell ps` | SID, priority, state, full process name (`*` = SymbioLink) |
+| `adb shell kill` / `am force-stop` | `symdb shell kill <uid\|name\|exe\|caption> [--force]` | `RProcess::Kill` (name matches the process, the exe file name such as `Calcsoft.exe` or the app caption); refuses SymbioLink itself and core system processes unless `--force`. **Needs a developer-unlocked phone** (PowerMgmt) |
+| `adb logcat` | `symdb logcat PATH [-f] [--from-start]`, `symdb logcat --list` | tails any log file (0.5 s poll); `--list` shows `*_log.txt` on `E:\` and `C:\Data` |
+| `adb reboot` | `symdb reboot` | reports "not available": the public SDKs have no restart API (see docs/PROTOCOL.md) |
+| `adb wait-for-device` | `symdb wait-for-device [--timeout 120]` | retries USB, the last device, remembered Wi-Fi addresses and discovery |
+| *(none)* | `symdb bootstart on\|off` | SymbioLink start at boot (also on the phone menu) |
+| *(push the installer only)* | `symdb install-app` | pushes the bundled SymbioLink.sis for a manual install |
 | `adb version` | `symdb --version` | |
 | - | `symdb caps` | what this phone can and cannot do |
 | - | `symdb sis-path`, `symdb setup-udev` | setup helpers |
-| `adb logcat`, `adb reboot`, `adb shell ps`, `adb shell am start` | *not yet* | see the roadmap; app/process lists need native helpers |
 
 ## scrcpy and symcast
 
@@ -158,10 +175,13 @@ phone.close()
 The wire protocol (SL/1) is documented in
 [protocol/slproto.md](protocol/slproto.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
-> **Status: 0.4.4.** Wi-Fi and USB verified on real phones (connect, device
-> info, file transfer, live mirror, every key). Remaining limits (about 10 fps,
-> no process or app list, no silent install, one client at a time, no
-> authentication) are listed below and in [docs/CHECKLIST.md](docs/CHECKLIST.md).
+> **Status: 0.5.1.** Wi-Fi and USB verified on real phones (connect, device
+> info, file transfer, live mirror, every key). 0.5.0 adds silent install /
+> uninstall, app list / start, process list / kill, logcat, start at boot and
+> wait-for-device (verified on the N82 except self-update; 0.5.1 adds
+> `symbiolink_updater.exe` for self-update, which failed on the N82; fixed in
+> 0.5.2, hardware test pending). Remaining limits (about
+> 10 fps, no reboot API, one client at a time, no authentication) are listed below and in [docs/CHECKLIST.md](docs/CHECKLIST.md).
 
 ## What works today
 
@@ -191,20 +211,22 @@ The wire protocol (SL/1) is documented in
   (FP1 and 5th Edition need their own platform adapter - see
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#platforms)). Verified on firmware
   10.045 (RM-348).
-- **Python for S60 1.4.5** installed (`PythonForS60_1_4_5_3rdEd.sis` plus
-  `PythonScriptShell_1_4_5_3rdEd.SIS`).
+- **Python for S60 1.4.5**: bundled. `SymbioLink.sis` embeds Nokia's
+  `PythonForS60_1_4_5_3rdEd.sis` unchanged; the installer skips it when that
+  version is already on the phone. The script shell is not needed.
 - Wi-Fi, for the Wi-Fi transport. The phone picks the access point when the
   server binds its socket. The USB transport does not need Wi-Fi.
 - For USB: the phone's connection mode set to **PC Suite**.
-- The SymbioLink `.sis` installed **on the same drive as Python for S60**
-  (usually the memory card). A cross-drive install needs the `rscfix` helper,
-  which is not built yet.
-- **A hacked phone: Open4All (or a developer certificate) active when you
+- Install SymbioLink on **the same drive as Python for S60** (phone memory,
+  C:, is recommended; start at boot also needs C:). Installing on a different
+  drive is experimental: a helper (`symbiolink_rscfix.exe`) runs during the
+  install to make it work, but this is not yet confirmed on a phone.
+- **A developer-unlocked phone: Open4All (or a developer certificate) active when you
   install.** The package asks for `SwEvent` (key input) and `CommDD` (USB
-  relay), system capabilities a stock phone refuses, so on an unhacked phone
+  relay), system capabilities a stock phone refuses, so on a stock phone
   the whole install is refused. See the box at the top for the unlock guide.
 
-| Works on | Hacked S60v3 phone (Open4All) | Stock phone |
+| Works on | Developer-unlocked S60v3 phone (Open4All) | Stock phone |
 |---|---|---|
 | Install SymbioLink | yes | no (installer refuses) |
 | Wi-Fi: mirror, screenshots, files, info | yes | - |
@@ -230,6 +252,20 @@ The wire protocol (SL/1) is documented in
 `-s host[:port]` selects a device explicitly, `-s usb` or `--usb` the cable;
 `SYMDB_DEVICE` does the same from the environment. Ports: **47020/TCP** (server,
 also the local end of the USB relay), **47021/UDP** (announcements).
+
+The TCP port can be changed in the app (**Options → Port**, used after a
+restart). The phone announces it, so `symdb devices` still finds the phone;
+without discovery use `symdb connect <phone-ip>:<port>`. The USB cable follows
+the setting by itself. Most people should keep 47020.
+
+### Wi-Fi network
+
+SymbioLink asks once which Wi-Fi network to use and remembers it, so later
+starts (including after updates and at boot) connect without asking. To switch:
+**Options → Wi-Fi network** in the app, or from the PC `symdb wifi` (list),
+`symdb wifi "<name>"` or `symdb wifi <id>` (switch), `symdb wifi --clear`
+(ask again next start). In the Offline profile the phone still asks whether to
+allow Wi-Fi; that question comes from the phone itself, not from SymbioLink.
 
 ### The USB rule
 
@@ -259,7 +295,7 @@ The `SymbioLink.sis` bundled in the Python package is a build artifact of the
 phone side. Rebuild it from a clone with:
 
 ```sh
-sh scripts/build_native.sh    # -> phone/native/out/_symbiolink.pyd, symbiolink_usb.exe
+sh scripts/build_native.sh    # -> phone/native/out/_symbiolink.pyd, symbiolink_usb.exe, symbiolink_updater.exe
 sh scripts/build_sis.sh       # -> src/symbiolink/data/SymbioLink.sis
 ```
 
@@ -267,9 +303,55 @@ sh scripts/build_sis.sh       # -> src/symbiolink/data/SymbioLink.sis
 elsewhere with `SYMBIAN_SDK=/path/to/symbian-s60v3-toolchain`.
 `build_sis.sh` looks for Python 2 and ensymble in the neighbouring RetroSend
 checkout; override with `PY2=... ENSYMBLE=...`. The package carries
-`_symbiolink.pyd` and `symbiolink_usb.exe`. Commit the rebuilt
-`src/symbiolink/data/SymbioLink.sis` (it is excepted from the `*.sis` ignore
-rule); `dist/` is only for `uv build` output.
+`_symbiolink.pyd` and `symbiolink_usb.exe`. It writes three files to
+`src/symbiolink/data/` (all shipped in the wheel and attached to releases):
+
+| File | Contents | Used for |
+|---|---|---|
+| `SymbioLink.sis` | app + embedded Python for S60 runtime + embedded updater | first installs (memory card, `symdb install-app`) |
+| `SymbioLink-app.sis` | the app package `0xE7A3D601` alone | self-updates |
+| `SymbioLink-updater.sis` | the updater package `0xE7A3D5F9` alone (`symbiolink_updater.exe`) | installed by `symdb install` before a self-update |
+
+Bump `UPDATER_VERSION` in `build_sis.sh` only when the updater changes: the
+installer skips an embedded package whose version is already installed.
+
+### Self-update
+
+A running PyS60 app cannot replace its own package (the installer answers
+`KSWInstErrFileInUse`, -30477). `symdb install SymbioLink.sis` therefore:
+
+0. never hands a bundle to the updater: when the SIS embeds other packages
+   (the full `SymbioLink.sis`), it uses the sibling `SymbioLink-app.sis`, and
+   refuses when there is none. If `SymbioLink-updater.sis` sits next to it (or
+   in the installed package) it is installed first as an ordinary silent
+   install (`already installed` / same version counts as ok; skip with
+   `--skip-updater`);
+1. pushes the app-only SIS and sends `pkg.install`; the phone answers
+   `{"self": true, "detail": "handing over to the updater, reconnect in ~40 s"}`;
+2. the app starts `symbiolink_updater.exe`, logs `exiting for update`, closes
+   its sockets, calls `appuifw.app.set_exit()` and kills its own process;
+3. the updater waits up to 30 s for the app and `symbiolink_usb.exe` to exit
+   (kills them after that), refuses a SIS that contains its own package
+   `0xE7A3D5F9`, installs silently with kill-app not allowed, logs the result to
+   `E:\symbiolink_updater_log.txt` (or `C:\Data\`) and starts SymbioLink again;
+4. `symdb` waits up to 150 s (`--wait-timeout`) for a server with a new
+   version and prints `updated: old -> new`, or fails and points at the
+   updater log (`symdb logcat E:\symbiolink_updater_log.txt`).
+
+The updater is not part of the SymbioLink package, so it is never replaced
+while it runs. 0.5.1 got this wrong: it handed the full bundle to the
+updater, the bundle embeds the updater package, and with kill-app allowed the
+installer closed the running updater (the install's own client), so the
+install aborted after `installing to C:` and the phone stayed on 0.5.1. The
+app also had not exited 30 s after the handover. Fixed in 0.5.2 (app-only
+SIS, updater installed separately first, kill-app off, the app kills itself).
+This works against a phone still on 0.5.1: the 0.5.1 updater then receives an
+app-only SIS, so its kill-app option only touches the app, which is gone. Per-frame trace lines in the phone log appear only when
+`C:\Data\symbiolink_debug.txt` exists at app start.
+
+Commit the rebuilt
+`src/symbiolink/data/SymbioLink.sis`, `SymbioLink-app.sis` and
+`SymbioLink-updater.sis` (they are excepted from the `*.sis` ignore rule); `dist/` is only for `uv build` output.
 
 ## Tests
 
@@ -342,7 +424,7 @@ item is in [docs/CHECKLIST.md](docs/CHECKLIST.md).
 | 1 | Protocol, `symdb`, device server, native helper, packaging | done; verified on hardware (Wi-Fi and USB) |
 | 2 | Live screen mirroring, `symcast` viewer, frame rate/latency measurement | done; measured on hardware (about 8-9 fps) |
 | 3 | Remote control: key injection (`SwEvent`), key maps, touch profiles | keys done; touch blocked |
-| 4 | App list/launch/stop, processes, logs, SIS install | blocked on native helpers |
+| 4 | App list/launch/stop, processes, logs, SIS install | implemented in 0.5.0 and verified on the N82 (developer-unlocked); self-update via the updater in 0.5.1 pending test; reboot not available |
 | 5 | Polished `symdb` + `symcast`, reconnection | partly: Ctrl+R reconnect; the rest planned |
 | 6 | Other Symbian devices and OS generations | planned |
 
@@ -354,9 +436,12 @@ item is in [docs/CHECKLIST.md](docs/CHECKLIST.md).
 - **One client at a time**, and the phone cannot tell who connected (PyS60 has
   no `getpeername`), hence the UDP announcement direction.
 - **Keypad autolock** blocks injected keys until the phone is unlocked.
-- **No process or app list** yet; silent `symdb install` does not exist (`symdb install-app` only pushes the SIS). A SIS pushed
-  over the bridge still has to be installed from the phone's own UI, which is
-  not silent.
+- **0.5.0 needs a developer-unlocked phone**: silent install (TrustedUI) and process kill
+  (PowerMgmt) are system capabilities; a stock phone refuses the SIS.
+- **No reboot**: the public S60 3rd SDKs have no restart API (`symdb reboot`
+  says so). `symdb shell kill SysAp --force` may force a restart (untested:
+  a dying system-critical process reboots the phone), but that is a crash, not an API.
+- **Start at boot** works when SymbioLink is installed to `C:`.
 - **Key injection needs `SwEvent`**, a system capability: a stock phone refuses
   a self-signed package that declares it. Use an Open4All phone or a developer
   certificate.
@@ -398,5 +483,8 @@ Release with them plus `SymbioLink.sis`, and publishes to PyPI.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). Python for S60, the S60 SDK and the Symbian
-toolchain keep their own licences; none of them are redistributed here.
+MIT, see [LICENSE](LICENSE). The Python for S60 1.4.5 runtime bundled in
+`SymbioLink.sis` is Nokia's, released as open source under the Apache License
+2.0 (see [phone/vendor/README.md](phone/vendor/README.md)); it is included
+unchanged. The S60 SDK and the Symbian toolchain keep their own licences and
+are not redistributed here.

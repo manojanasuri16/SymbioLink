@@ -16,6 +16,29 @@
  *   send_char(code)      -> 0 or error: RWsSession::SimulateKeyEvent with
  *                           iCode = code (for typing text into editors).
  *
+ * adb-style package/app/process control (0.5.0). UIDs and SIDs cross the
+ * boundary as 8-digit hex strings ("e7a3d601"): values above 0x7fffffff would
+ * be long ints in Python 2.2.
+ *   install(path, drive, overwrite) -> 0 or error. SwiUI::RSWInstSilentLauncher
+ *                           (loaded by ordinal from swinstcli.dll, see DoSwi)
+ *                           ::SilentInstall with TInstallOptions: upgrade,
+ *                           untrusted, capabilities, overwrite, kill app all
+ *                           EPolicyAllowed, OCSP off, drive 'C'/'E'. Needs
+ *                           TrustedUI. Synchronous: blocks the caller.
+ *   uninstall(uidhex)    -> 0 or error. RSWInstSilentLauncher::SilentUninstall
+ *                           (TUninstallOptions kill app + break dependency).
+ *   apps()               -> list of (uidhex, caption, full exe path) from
+ *                           RApaLsSession::GetAllApps/GetNextApp.
+ *   start_app(uidhex)    -> 0 or error. RApaLsSession::GetAppInfo + StartApp
+ *                           with a CApaCommandLine (EApaCommandRun); falls
+ *                           back to RProcess::Create on the exe path.
+ *   procs()              -> list of (full name, sidhex, priority, exit type,
+ *                           is_self) via TFindProcess.
+ *   kill_proc(fullname)  -> 0 or error. RProcess::Open + Kill(KErrNone).
+ *                           Another process needs PowerMgmt.
+ *   uptime_s()           -> seconds since boot (User::NTickCount x
+ *                           HAL ENanoTickPeriod), for the boot-start check.
+ *
  * Why native: PyS60 can screenshot (graphics.screenshot()) but gives no control
  * over the pixel format or the cost, and it cannot report capabilities at all.
  * CWsScreenDevice::CopyScreenToBitmap has no capability requirement in the
@@ -35,6 +58,10 @@
 #include <w32std.h>
 #include <hal.h>
 #include <e32event.h>
+#include <apgcli.h>
+#include <apacmdln.h>
+#include <apaid.h>
+#include "swisilent.h"
 
 #include "Python.h"
 
@@ -330,7 +357,221 @@ static PyObject* sl_is_foreground(PyObject*, PyObject*)
     return Py_BuildValue("i", mine ? 1 : 0);
 }
 
+/* ------------------------------------------------- packages, apps, procs */
+
+static PyObject* ToUnicode(const TDesC& aDes)
+{
+    return Py_BuildValue("u#", (Py_UNICODE*)aDes.Ptr(), aDes.Length());
+}
+
+static PyObject* HexText(TUint aValue)
+{
+    char text[12];
+    TPtr8 buf((TUint8*)text, 0, sizeof(text) - 1);
+    buf.Format(_L8("%08x"), aValue);
+    text[buf.Length()] = 0;
+    return PyString_FromString(text);
+}
+
+static TInt ParseHex(const char* aText, TUint& aOut)
+{
+    TPtrC8 p((const TUint8*)aText, User::StringLength((const TUint8*)aText));
+    if (p.Length() > 2 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+        p.Set(p.Mid(2));
+    if (p.Length() == 0 || p.Length() > 8) return KErrArgument;
+    TLex8 lex(p);
+    TInt e = lex.Val(aOut, EHex);
+    if (e != KErrNone || !lex.Eos()) return KErrArgument;
+    return KErrNone;
+}
+
+static TInt DoInstall(const TDesC& aPath, TChar aDrive, TBool aOverwrite)
+{
+    return SwiSilentInstall(aPath, aDrive, aOverwrite);   // common/swisilent.cpp
+}
+
+static TInt DoUninstall(TUint aUid)
+{
+    return SwiSilentUninstall(aUid);
+}
+
+static PyObject* sl_install(PyObject*, PyObject* args)
+{
+    Py_UNICODE* path = NULL;
+    int len = 0;
+    char* drive = NULL;
+    int overwrite = 1;
+    if (!PyArg_ParseTuple(args, "u#s|i", &path, &len, &drive, &overwrite)) return NULL;
+    TChar d = (drive && drive[0]) ? TChar(drive[0]) : TChar('C');
+    d.UpperCase();
+    if (len <= 0 || len > KMaxFileName || !(d == 'C' || d == 'E'))
+        return Py_BuildValue("i", (int)KErrArgument);
+    TPtrC p((const TUint16*)path, len);
+    TInt res = KErrGeneral;
+    CTrapCleanup* tc = CTrapCleanup::New();
+    TRAPD(trapped, res = DoInstall(p, d, (TBool)(overwrite != 0)));
+    if (trapped != KErrNone) res = trapped;
+    delete tc;
+    return Py_BuildValue("i", (int)res);
+}
+
+static PyObject* sl_uninstall(PyObject*, PyObject* args)
+{
+    char* text = NULL;
+    if (!PyArg_ParseTuple(args, "s", &text)) return NULL;
+    TUint uid = 0;
+    if (ParseHex(text, uid) != KErrNone || uid == 0)
+        return Py_BuildValue("i", (int)KErrArgument);
+    TInt res = KErrGeneral;
+    CTrapCleanup* tc = CTrapCleanup::New();
+    TRAPD(trapped, res = DoUninstall(uid));
+    if (trapped != KErrNone) res = trapped;
+    delete tc;
+    return Py_BuildValue("i", (int)res);
+}
+
+static PyObject* sl_apps(PyObject*, PyObject*)
+{
+    RApaLsSession ls;
+    TInt e = ls.Connect();
+    if (e != KErrNone) return Py_BuildValue("i", (int)e);
+    PyObject* out = PyList_New(0);
+    if (!out) { ls.Close(); return NULL; }
+    e = ls.GetAllApps();
+    // The list is built lazily after boot: EAppListInvalid means "not yet".
+    TInt tries = 0;
+    TApaAppInfo* info = new TApaAppInfo;
+    if (!info) { ls.Close(); Py_DECREF(out); return PyErr_NoMemory(); }
+    while (e == KErrNone) {
+        TInt r = ls.GetNextApp(*info);
+        if (r == RApaLsSession::EAppListInvalid && tries < 20) {
+            tries++;
+            User::After(250000);
+            ls.GetAllApps();
+            continue;
+        }
+        if (r != KErrNone) break;
+        PyObject* uid = HexText((TUint)info->iUid.iUid);
+        PyObject* cap = ToUnicode(info->iCaption);
+        PyObject* exe = ToUnicode(info->iFullName);
+        if (uid && cap && exe) {
+            PyObject* t = Py_BuildValue("(OOO)", uid, cap, exe);
+            if (t) { PyList_Append(out, t); Py_DECREF(t); }
+        }
+        Py_XDECREF(uid); Py_XDECREF(cap); Py_XDECREF(exe);
+    }
+    delete info;
+    ls.Close();
+    return out;
+}
+
+static TInt DoStartApp(TUint aUid)
+{
+    RApaLsSession ls;
+    TInt e = ls.Connect();
+    if (e != KErrNone) return e;
+    TApaAppInfo* info = new TApaAppInfo;
+    if (!info) { ls.Close(); return KErrNoMemory; }
+    e = ls.GetAppInfo(*info, TUid::Uid(aUid));
+    if (e == KErrNone) {
+        CApaCommandLine* cmd = NULL;
+        TRAP(e, {
+            cmd = CApaCommandLine::NewLC();
+            cmd->SetExecutableNameL(info->iFullName);
+            cmd->SetCommandL(EApaCommandRun);
+            User::LeaveIfError(ls.StartApp(*cmd));
+            CleanupStack::PopAndDestroy(cmd);
+        });
+        if (e != KErrNone) {
+            // Fallback: start the exe directly (no document, no command line).
+            RProcess p;
+            TInt e2 = p.Create(info->iFullName, KNullDesC);
+            if (e2 == KErrNone) { p.Resume(); p.Close(); e = KErrNone; }
+        }
+    }
+    delete info;
+    ls.Close();
+    return e;
+}
+
+static PyObject* sl_start_app(PyObject*, PyObject* args)
+{
+    char* text = NULL;
+    if (!PyArg_ParseTuple(args, "s", &text)) return NULL;
+    TUint uid = 0;
+    if (ParseHex(text, uid) != KErrNone || uid == 0)
+        return Py_BuildValue("i", (int)KErrArgument);
+    TInt res = KErrGeneral;
+    CTrapCleanup* tc = CTrapCleanup::New();
+    TRAPD(trapped, res = DoStartApp(uid));
+    delete tc;
+    if (trapped != KErrNone) res = trapped;
+    return Py_BuildValue("i", (int)res);
+}
+
+static PyObject* sl_procs(PyObject*, PyObject*)
+{
+    PyObject* out = PyList_New(0);
+    if (!out) return NULL;
+    TProcessId self = RProcess().Id();
+    TFindProcess find(_L("*"));
+    TFullName name;
+    while (find.Next(name) == KErrNone) {
+        RProcess p;
+        TUint sid = 0;
+        TInt prio = 0, exitType = -1, isSelf = 0;
+        if (p.Open(find) == KErrNone) {
+            sid = (TUint)p.SecureId().iId;
+            prio = (TInt)p.Priority();
+            exitType = (TInt)p.ExitType();
+            isSelf = (p.Id() == self) ? 1 : 0;
+            p.Close();
+        }
+        PyObject* n = ToUnicode(name);
+        PyObject* s = HexText(sid);
+        if (n && s) {
+            PyObject* t = Py_BuildValue("(OOiii)", n, s, (int)prio, (int)exitType, (int)isSelf);
+            if (t) { PyList_Append(out, t); Py_DECREF(t); }
+        }
+        Py_XDECREF(n); Py_XDECREF(s);
+    }
+    return out;
+}
+
+static PyObject* sl_kill_proc(PyObject*, PyObject* args)
+{
+    Py_UNICODE* name = NULL;
+    int len = 0;
+    if (!PyArg_ParseTuple(args, "u#", &name, &len)) return NULL;
+    if (len <= 0 || len > KMaxFullName) return Py_BuildValue("i", (int)KErrArgument);
+    TPtrC n((const TUint16*)name, len);
+    RProcess p;
+    TInt e = p.Open(n);
+    if (e != KErrNone) return Py_BuildValue("i", (int)e);
+    if (p.Id() == RProcess().Id()) { p.Close(); return Py_BuildValue("i", (int)KErrAccessDenied); }
+    if (p.ExitType() != EExitPending) { p.Close(); return Py_BuildValue("i", (int)KErrDied); }
+    p.Kill(KErrNone);
+    p.Close();
+    return Py_BuildValue("i", 0);
+}
+
+static PyObject* sl_uptime_s(PyObject*, PyObject*)
+{
+    TInt period = 0;
+    if (HAL::Get(HAL::ENanoTickPeriod, period) != KErrNone || period <= 0)
+        period = 1000;
+    TInt64 us = (TInt64)User::NTickCount() * (TInt64)period;
+    return Py_BuildValue("i", (int)(us / 1000000));
+}
+
 static const PyMethodDef sl_methods[] = {
+    {"install",       (PyCFunction)sl_install,       METH_VARARGS, NULL},
+    {"uninstall",     (PyCFunction)sl_uninstall,     METH_VARARGS, NULL},
+    {"apps",          (PyCFunction)sl_apps,          METH_VARARGS, NULL},
+    {"start_app",     (PyCFunction)sl_start_app,     METH_VARARGS, NULL},
+    {"procs",         (PyCFunction)sl_procs,         METH_VARARGS, NULL},
+    {"kill_proc",     (PyCFunction)sl_kill_proc,     METH_VARARGS, NULL},
+    {"uptime_s",      (PyCFunction)sl_uptime_s,      METH_VARARGS, NULL},
     {"is_foreground", (PyCFunction)sl_is_foreground, METH_VARARGS, NULL},
     {"crc32",         (PyCFunction)sl_crc32,         METH_VARARGS, NULL},
     {"screen_size",   (PyCFunction)sl_screen_size,   METH_VARARGS, NULL},

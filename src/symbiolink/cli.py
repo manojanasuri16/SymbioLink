@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 from symbiolink import __version__, discover, proto
 from symbiolink.device import (
@@ -17,6 +18,8 @@ from symbiolink.device import (
     is_usb_spec,
     load_state,
     save_state,
+    sis_package_uid,
+    sis_packages,
 )
 from symbiolink.transport import DEFAULT_PORT
 
@@ -68,6 +71,9 @@ def cmd_devices(args):
     found = discover(args.wait)
     if not found:
         print("no phones announced (start the SymbioLink app on the phone)")
+        print("if it is running: this PC's firewall may block UDP port 47021 "
+              "(e.g. sudo ufw allow from 192.168.0.0/16 to any port 47021 "
+              "proto udp), or connect directly: symdb connect <phone-ip>")
         return 1
     last = load_state().get("last")
     for ann in found:
@@ -90,7 +96,11 @@ def cmd_connect(args):
     else:
         where = label = "%s:%d" % (host, port)
     dev.close()
-    save_state({"last": where})
+    state = load_state()
+    wifi = [w for w in (state.get("wifi") or []) if w != where]
+    if not is_usb_spec(host):
+        wifi.insert(0, where)
+    save_state({"last": where, "wifi": wifi[:5]})
     print("connected to %s" % label)
     print("  device: %s" % info.get("device", {}).get("model", "unknown"))
     print("  server: %s" % info.get("server", "?"))
@@ -103,7 +113,8 @@ def cmd_disconnect(args):
         print("nothing to disconnect")
         return 0
     print("forgot %s" % state["last"])
-    save_state({"last": None})
+    state["last"] = None
+    save_state(state)
     return 0
 
 
@@ -116,16 +127,121 @@ def cmd_caps(args):
     return 0
 
 
+SELF_UID = "e7a3d601"
+def _temp_sis(stem):
+    """A fresh name per install: a file left locked by an earlier, interrupted
+    install (the phone's installer keeps it open) can never block a new one."""
+    if stem not in _TEMP_NAMES:
+        import time as _t
+        _TEMP_NAMES[stem] = "C:\\Data\\%s_%d.sis" % (stem, int(_t.time() * 10) % 1000000)
+    return _TEMP_NAMES[stem]
+
+
+_TEMP_NAMES = {}
+
+
+INSTALL_TEMP = None
+UPDATER_UID = "e7a3d5f9"
+UPDATER_TEMP = None
+APP_ONLY_NAME = "SymbioLink-app.sis"
+UPDATER_NAME = "SymbioLink-updater.sis"
+# pkg.install results that still leave a usable updater on the phone:
+# 0 ok, KErrAlreadyExists, KSWInstUpgradeError (same or newer already there).
+UPDATER_OK_CODES = (0, -11, -30483)
+
+
+def self_install_files(local):
+    """For a SymbioLink (0xE7A3D601) SIS: (app-only SIS to hand over, updater
+    SIS or None). Never returns a bundle that embeds other packages: the
+    installer would close the running updater (the install's own client)
+    to replace package 0xE7A3D5F9, and the self-update aborts (0.5.1)."""
+    folder = os.path.dirname(os.path.abspath(local))
+    pkgs = sis_packages(local)
+    app = local
+    # A bundle that embeds only other packages (the Python runtime) is handed
+    # over as it is: the phone keeps SymbioLink's embedded packages with it, so
+    # an app-only package can't upgrade a SymbioLink installed from the bundle
+    # (-30478 on an N82). Only a bundle with the updater inside is swapped.
+    if UPDATER_UID in pkgs[1:]:
+        sibling = os.path.join(folder, APP_ONLY_NAME)
+        if not os.path.isfile(sibling) or sis_packages(sibling) != [SELF_UID]:
+            raise SystemExit(
+                "symdb: %s is a bundle (embeds %s); a self-update needs the app-only "
+                "package. Build it with scripts/build_sis.sh (%s next to the bundle) "
+                "and pass that file." % (local, ", ".join("0x" + u for u in pkgs[1:]),
+                                         APP_ONLY_NAME))
+        print("%s is a bundle (embeds %s): using %s for the self-update"
+              % (os.path.basename(local), ", ".join("0x" + u for u in pkgs[1:]), sibling))
+        app = sibling
+    updater = None
+    for cand in (os.path.join(folder, UPDATER_NAME), os.path.join(DATA_DIR, UPDATER_NAME)):
+        if os.path.isfile(cand) and sis_packages(cand) == [UPDATER_UID]:
+            updater = cand
+            break
+    return app, updater
+
+
+def install_updater(dev, updater, timeout):
+    """Installs the updater package first, as an ordinary (not self) silent
+    install. Failure is not fatal: the updater already on the phone still
+    handles an app-only SIS."""
+    sent = dev.write_file(_temp_sis("symdb_updater"), local_path=updater)
+    print("pushed %s -> %s (%d bytes), package uid 0x%s"
+          % (updater, _temp_sis("symdb_updater"), sent, UPDATER_UID))
+    try:
+        res = dev.install(_temp_sis("symdb_updater"), drive="C", uid=UPDATER_UID, timeout=timeout)
+    except RemoteError as e:
+        res = {"ok": False, "code": None, "result": str(e)}
+    code = res.get("code")
+    if res.get("ok") or code in UPDATER_OK_CODES:
+        print("updater package: %s (code %s)" % (res.get("result") or "ok", code))
+    else:
+        print("warning: updater package not installed: %s (code %s); continuing with "
+              "the updater already on the phone" % (res.get("result"), code),
+              file=sys.stderr)
+    try:
+        dev.rm(_temp_sis("symdb_updater"))
+    except RemoteError:
+        pass
+
+
+def looks_like_uid(text):
+    t = text.lower()
+    if t.startswith("0x"):
+        t = t[2:]
+    return 0 < len(t) <= 8 and all(c in "0123456789abcdef" for c in t) and (
+        text.lower().startswith("0x") or len(t) == 8)
+
+
+def norm_uid(text):
+    t = text.lower()
+    if t.startswith("0x"):
+        t = t[2:]
+    return t.rjust(8, "0")
+
+
+def print_table(rows, headers):
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i, cell in enumerate(row):
+            widths[i] = max(widths[i], len(str(cell)))
+    fmt = "  ".join("%%-%ds" % w for w in widths[:-1]) + "  %s"
+    print(fmt % tuple(headers))
+    for row in rows:
+        print(fmt % tuple(str(c) for c in row))
+
+
 def cmd_shell(args):
+    what = args.what
+    rest = list(args.rest or [])
     dev = open_device(args)
     try:
-        what = args.what
         if what == "info":
             print(json.dumps(dev.info(), indent=2, sort_keys=True))
         elif what == "battery":
             print(json.dumps(dev.battery(), indent=2, sort_keys=True))
         elif what == "ls":
-            path = args.path or "C:\\"
+            path = rest[0] if rest else "C:\\"
             listing = dev.ls(path)
             for entry in listing.get("entries", []):
                 kind = "d" if entry.get("dir") else "-"
@@ -134,15 +250,270 @@ def cmd_shell(args):
                 print("error: %s" % listing["error"], file=sys.stderr)
                 return 1
         elif what in ("mkdir", "rm"):
-            if not args.path:
+            if not rest:
                 raise SystemExit("symdb shell %s needs a path" % what)
-            (dev.mkdir if what == "mkdir" else dev.rm)(args.path)
+            (dev.mkdir if what == "mkdir" else dev.rm)(rest[0])
             print("ok")
+        elif what == "pm":
+            if rest[:1] != ["list"]:
+                raise SystemExit("usage: symdb shell pm list [FILTER]")
+            needle = (rest[1] if len(rest) > 1 else "").lower()
+            rows = [("0x" + a["uid"], a.get("caption", ""), a.get("exe", ""))
+                    for a in dev.apps()
+                    if not needle or needle in (a.get("caption", "") + a.get("exe", "")).lower()]
+            rows.sort(key=lambda r: r[1].lower())
+            print_table(rows, ("UID", "CAPTION", "EXE"))
+        elif what in ("start", "am"):
+            if what == "am":
+                if rest[:1] != ["start"]:
+                    raise SystemExit("usage: symdb shell am start <uid|name>")
+                rest = rest[1:]
+            if not rest:
+                raise SystemExit("usage: symdb shell start <uid|name>")
+            target = " ".join(rest)
+            if looks_like_uid(target):
+                res = dev.start_app(uid=norm_uid(target))
+            else:
+                res = dev.start_app(name=target)
+            print("started 0x%s: %s" % (res.get("uid"), res.get("result")))
+            return 0 if res.get("ok") else 1
+        elif what == "ps":
+            rows = []
+            for p in dev.procs():
+                rows.append(("0x" + p.get("sid", ""), p.get("priority", ""),
+                             p.get("exit_type", ""), ("*" if p.get("self") else "") + p.get("name", "")))
+            print_table(rows, ("SID", "PRIO", "STATE", "NAME"))
+        elif what == "kill":
+            if not rest:
+                raise SystemExit("usage: symdb shell kill <uid|name> [--force]")
+            target = rest[0]
+            if looks_like_uid(target):
+                res = dev.kill(uid=norm_uid(target), force=args.force)
+            else:
+                res = dev.kill(name=target, force=args.force)
+            for name in res.get("killed", []):
+                print("killed %s" % name)
         else:
             raise SystemExit("unknown shell command %r" % what)
     finally:
         dev.close()
     return 0
+
+
+def cmd_install(args):
+    local = args.sis
+    if not os.path.isfile(local):
+        raise SystemExit("no such file: %s" % local)
+    uid = sis_package_uid(local)
+    drive = args.drive.upper()
+    is_self = uid == SELF_UID
+    updater = None
+    if is_self:
+        local, updater = self_install_files(local)
+        if args.skip_updater:
+            updater = None
+    dev = open_device(args)
+    old_server = (dev.hello_info or {}).get("server", "?")
+    try:
+        if updater:
+            install_updater(dev, updater, args.install_timeout)
+        sent = dev.write_file(_temp_sis("symdb_install"), local_path=local)
+        print("pushed %s -> %s (%d bytes), package uid %s"
+              % (local, _temp_sis("symdb_install"), sent, ("0x" + uid) if uid else "unknown"))
+        res = dev.install(_temp_sis("symdb_install"), drive=drive, uid=uid, timeout=args.install_timeout)
+        if res.get("self"):
+            print(res.get("detail") or res.get("message") or "installing self")
+        elif res.get("ok"):
+            print("installed to %s: (%s)" % (drive, res.get("result")))
+        else:
+            print("install failed: %s (code %s)" % (res.get("result"), res.get("code")),
+                  file=sys.stderr)
+        if not res.get("self"):
+            try:
+                dev.rm(_temp_sis("symdb_install"))
+            except RemoteError:
+                pass
+    finally:
+        dev.close()
+    if is_self and res.get("self"):
+        if args.no_wait:
+            return 0
+        return wait_self_update(args, old_server)
+    return 0 if res.get("ok") else 1
+
+
+def wait_self_update(args, old_server):
+    """After a self install: wait for the phone to come back with a new server."""
+    print("waiting up to %d s for SymbioLink to come back (was %s) ..."
+          % (args.wait_timeout, old_server))
+    deadline = time.time() + args.wait_timeout
+    time.sleep(5)       # the old server may still answer for a moment
+    new_server = None
+    while time.time() < deadline:
+        if wait_for_device(args, max(1.0, deadline - time.time())) != 0:
+            break
+        try:
+            dev = open_device(args)
+        except (OSError, RemoteError, SystemExit):
+            time.sleep(2)
+            continue
+        try:
+            new_server = (dev.hello_info or {}).get("server", "?")
+            if new_server != old_server:
+                try:
+                    dev.rm(_temp_sis("symdb_install"))
+                except RemoteError:
+                    pass
+                print("updated: %s -> %s" % (old_server, new_server))
+                return 0
+        finally:
+            dev.close()
+        time.sleep(3)   # still the old server (not exited yet), try again
+    hint = ("look at the updater log: symdb logcat E:\\symbiolink_updater_log.txt "
+            "(C:\\Data\\symbiolink_updater_log.txt when there is no memory card)")
+    if new_server is None:
+        print("symdb: the phone did not come back within %d s; %s"
+              % (args.wait_timeout, hint), file=sys.stderr)
+    else:
+        print("symdb: self-update failed, server version unchanged (%s); %s"
+              % (new_server, hint), file=sys.stderr)
+    return 1
+
+
+def cmd_uninstall(args):
+    dev = open_device(args)
+    try:
+        res = dev.uninstall(norm_uid(args.uid), force=args.force)
+    finally:
+        dev.close()
+    if res.get("ok"):
+        print("uninstalled 0x%s" % res.get("uid"))
+        return 0
+    print("uninstall failed: %s (code %s)" % (res.get("result"), res.get("code")), file=sys.stderr)
+    return 1
+
+
+def cmd_logcat(args):
+    dev = open_device(args)
+    try:
+        if args.list:
+            for entry in dev.log_list():
+                print("%10d %s" % (int(entry.get("size", 0)), entry.get("path")))
+            return 0
+        if not args.path:
+            raise SystemExit("usage: symdb logcat PATH [-f] [--from-start] | --list")
+        offset = 0 if args.from_start else -args.tail
+        out = sys.stdout.buffer
+        while True:
+            head, blob = dev.log_read(args.path, offset=offset)
+            if blob:
+                out.write(blob)
+                out.flush()
+            offset = int(head.get("offset", offset if offset > 0 else 0))
+            if int(head.get("size", 0)) and offset < int(head.get("file_size", 0)):
+                continue  # more to read right away
+            if not args.follow:
+                return 0
+            time.sleep(args.interval)
+    finally:
+        dev.close()
+
+
+def cmd_reboot(args):
+    dev = open_device(args)
+    try:
+        dev.reboot()
+    finally:
+        dev.close()
+    print("rebooting")
+    return 0
+
+
+def cmd_bootstart(args):
+    dev = open_device(args)
+    try:
+        enable = None if args.state is None else (args.state == "on")
+        res = dev.bootstart(enable)
+    finally:
+        dev.close()
+    print("start at boot: %s (%s)" % ("on" if res.get("enabled") else "off", res.get("detail")))
+    return 0
+
+
+def cmd_wifi(args):
+    dev = open_device(args)
+    try:
+        req = {}
+        if args.clear:
+            req["clear"] = True
+        elif args.ap is not None:
+            if args.ap.isdigit():
+                req["id"] = int(args.ap)
+            else:
+                req["name"] = args.ap
+        res = dev.request("net.ap", **req)
+    finally:
+        dev.close()
+    saved = res.get("saved")
+    for ap in res.get("aps", []):
+        mark = "*" if ap.get("id") == saved else " "
+        print("%s %4s  %s" % (mark, ap.get("id"), ap.get("name")))
+    print("remembered access point: %s" % (saved if saved is not None else
+          "none (the app asks once on next start)"))
+    return 0
+
+
+def wait_targets(args):
+    """Where to look: only -s/$SYMDB_DEVICE when given (like adb -s); else the
+    last device, USB, remembered Wi-Fi addresses and UDP discovery."""
+    explicit = args.device or os.environ.get("SYMDB_DEVICE")
+    if explicit:
+        return [parse_spec(explicit)], False
+    out = []
+    spec = load_state().get("last")
+    if spec:
+        out.append(parse_spec(spec))
+    if ("usb", 0) not in out and not (spec and is_usb_spec(spec)):
+        out.append(("usb", 0))
+    for remembered in load_state().get("wifi", []) or []:
+        t = parse_spec(remembered)
+        if t not in out:
+            out.append(t)
+    return out, True
+
+
+def wait_for_device(args, timeout):
+    deadline = time.time() + timeout
+    targets, scan = wait_targets(args)
+    last_err = None
+    while time.time() < deadline:
+        for host, port in targets:
+            try:
+                dev = connect(host, port, timeout=min(args.timeout, 5.0))
+            except Exception as exc:  # not up yet
+                last_err = exc
+                continue
+            dev.close()
+            where = host if is_usb_spec(host) else "%s:%d" % (host, port)
+            print("device ready: %s" % where)
+            return 0
+        if not scan:
+            time.sleep(1.0)
+            continue
+        try:
+            for ann in discover(1.0):
+                t = (ann.host, ann.port)
+                if t not in targets:
+                    targets.append(t)
+        except OSError:
+            pass
+        time.sleep(1.0)
+    print("symdb: no device within %d s (%s)" % (timeout, last_err), file=sys.stderr)
+    return 1
+
+
+def cmd_wait_for_device(args):
+    return wait_for_device(args, args.wait_timeout)
 
 
 def cmd_push(args):
@@ -309,10 +680,60 @@ def build_parser():
     p = sub.add_parser("caps", help="capability report from the phone")
     p.set_defaults(func=cmd_caps)
 
-    p = sub.add_parser("shell", help="run a command on the phone")
-    p.add_argument("what", choices=["info", "battery", "ls", "mkdir", "rm"])
-    p.add_argument("path", nargs="?", help="path for 'ls'")
+    p = sub.add_parser("shell", help="run a command on the phone",
+                       description="info | battery | ls [PATH] | mkdir PATH | rm PATH | "
+                                   "pm list [FILTER] | start <uid|name> | am start <uid|name> | "
+                                   "ps | kill <uid|name> [--force]")
+    p.add_argument("what", choices=["info", "battery", "ls", "mkdir", "rm",
+                                     "pm", "start", "am", "ps", "kill"])
+    p.add_argument("rest", nargs="*", help="arguments of the command")
+    p.add_argument("--force", action="store_true",
+                   help="kill: allow core system processes")
     p.set_defaults(func=cmd_shell)
+
+    p = sub.add_parser("install", help="install a .sis/.sisx silently (needs a developer-unlocked phone)")
+    p.add_argument("sis")
+    p.add_argument("--drive", choices=["C", "E", "c", "e"], default="C")
+    p.add_argument("--install-timeout", type=float, default=300.0)
+    p.add_argument("--skip-updater", action="store_true",
+                   help="self-update: do not install SymbioLink-updater.sis first")
+    p.add_argument("--wait-timeout", type=float, default=150.0,
+                   help="self-update: seconds to wait for the phone to come back")
+    p.add_argument("--no-wait", action="store_true",
+                   help="self-update: do not wait for the phone to come back")
+    p.set_defaults(func=cmd_install)
+
+    p = sub.add_parser("uninstall", help="uninstall a package by UID (needs a developer-unlocked phone)")
+    p.add_argument("uid")
+    p.add_argument("--force", action="store_true", help="allow uninstalling SymbioLink itself")
+    p.set_defaults(func=cmd_uninstall)
+
+    p = sub.add_parser("logcat", help="print or follow a log file on the phone")
+    p.add_argument("path", nargs="?")
+    p.add_argument("-f", "--follow", action="store_true", help="keep polling (0.5 s)")
+    p.add_argument("--from-start", action="store_true", help="from the first byte")
+    p.add_argument("--tail", type=int, default=4096,
+                   help="without --from-start: bytes before the end to start at (default 4096)")
+    p.add_argument("--interval", type=float, default=0.5)
+    p.add_argument("--list", action="store_true", help="list *_log.txt on E:\\ and C:\\Data")
+    p.set_defaults(func=cmd_logcat)
+
+    p = sub.add_parser("reboot", help="restart the phone (reports why when unavailable)")
+    p.set_defaults(func=cmd_reboot)
+
+    p = sub.add_parser("bootstart", help="show or set SymbioLink start at boot")
+    p.add_argument("state", nargs="?", choices=["on", "off"])
+    p.set_defaults(func=cmd_bootstart)
+
+    p = sub.add_parser("wifi", help="list access points, or set the one SymbioLink "
+                       "uses without asking (id or name)")
+    p.add_argument("ap", nargs="?")
+    p.add_argument("--clear", action="store_true", help="forget the remembered one")
+    p.set_defaults(func=cmd_wifi)
+
+    p = sub.add_parser("wait-for-device", help="wait until SymbioLink answers (USB or Wi-Fi)")
+    p.add_argument("--timeout", dest="wait_timeout", type=float, default=120.0)
+    p.set_defaults(func=cmd_wait_for_device)
 
     p = sub.add_parser("push", help="copy a file to the phone")
     p.add_argument("local")

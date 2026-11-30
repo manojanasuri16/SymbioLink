@@ -56,7 +56,8 @@ jobs:
 
       - name: Checksums
         run: |
-          cp src/symbiolink/data/SymbioLink.sis dist/
+          cp src/symbiolink/data/SymbioLink.sis src/symbiolink/data/SymbioLink-app.sis \
+             src/symbiolink/data/SymbioLink-updater.sis dist/
           (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       - name: Create GitHub Release

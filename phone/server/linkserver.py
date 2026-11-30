@@ -21,6 +21,7 @@ import proto
 import minijson
 import s60v3
 from handlers import Handlers, Unsupported
+import handlers as handlers_mod
 
 try:
     import n79
@@ -28,11 +29,31 @@ try:
 except Exception:
     DEVICE = None
 
-VERSION = 'symbiolink 0.4.4'
-PORT = 47020
+VERSION = 'symbiolink 0.5.9'
+PORT = 47020                 # default; Options > Port can change it
+PORT_FILE = 'C:\\Data\\symbiolink_port.txt'   # also read by symbiolink_usb.exe
+
+
+def load_port():
+    try:
+        fh = open(PORT_FILE, 'r')
+        try:
+            v = int(fh.read().strip())
+        finally:
+            fh.close()
+        if v >= 1024 and v <= 65535 and v != 47021:
+            return v
+    except Exception:
+        pass
+    return PORT
 ANNOUNCE_PORT = 47021
 TICK = 0.4
 ANNOUNCE_EVERY = 12          # ticks between UDP announcements (~5 s)
+# Per-frame / per-send trace lines: off unless DEBUG is set here or the file
+# C:\Data\symbiolink_debug.txt exists when the app starts.
+DEBUG = 0
+DEBUG_FLAG = 'C:\\Data\\symbiolink_debug.txt'
+BOOT_WINDOW_S = 120          # started this soon after boot = started by the startup list
 
 LOG_PATHS = ['E:\\symbiolink_log.txt', 'C:\\Data\\symbiolink_log.txt',
              'C:\\symbiolink_log.txt']
@@ -108,8 +129,21 @@ class Bridge(object):
         self.platform = s60v3.S60v3Platform(log=self.log, device=DEVICE)
         self.model = u'Symbian'
         self.handlers = Handlers(self.platform, VERSION)
+        self.port = load_port()
+        self.debug = DEBUG
+        try:
+            if os.path.exists(DEBUG_FLAG):
+                self.debug = 1
+        except:
+            pass
+        self.quit_app = 0
+        self.after_tries = 0
 
     # ------------------------------------------------------------------- ui
+    def dbg(self, msg):
+        if self.debug:
+            self.log(msg)
+
     def log(self, msg):
         text = u'%s' % msg
         try:
@@ -145,11 +179,80 @@ class Bridge(object):
             self.canvas.bind(key_codes.EKeySelect, self.toggle_announce)
         except:
             pass
+        self.set_menu()
+
+    def set_menu(self):
+        try:
+            on = self.handlers.bootstart_state()['enabled']
+        except Exception:
+            on = 1
+        if on:
+            label = u'Start at boot (on)'
+        else:
+            label = u'Start at boot (off)'
         try:
             appuifw.app.menu = [(u'Start USB relay', self.start_usb),
-                                (u'Toggle announce', self.toggle_announce)]
+                                (u'Toggle announce', self.toggle_announce),
+                                (label, ((u'On', self.bootstart_on),
+                                         (u'Off', self.bootstart_off))),
+                                (u'Wi-Fi network', self.choose_wifi),
+                                (u'Port (%d)' % self.port, self.choose_port)]
         except:
             pass
+
+    def choose_wifi(self):
+        """Pick the Wi-Fi access point SymbioLink uses from now on."""
+        import socket as _s
+        try:
+            apid = _s.select_access_point()
+        except Exception, e:
+            appuifw.note(u'Wi-Fi list failed: %s' % str(e), 'error')
+            return
+        if apid is None:
+            return
+        try:
+            handlers_mod.save_ap(apid)
+            handlers_mod.apply_ap(apid)
+            self.ap_id = apid
+            self.status = u'Wi-Fi network saved'
+            self.log(u'access point set to %s from the menu' % apid)
+            appuifw.note(u'Wi-Fi network saved. If the PC cannot reach the '
+                         u'phone, restart SymbioLink.', 'conf')
+        except Exception, e:
+            appuifw.note(u'Wi-Fi change failed: %s' % str(e), 'error')
+        self.redraw()
+
+    def choose_port(self):
+        """Optional: another TCP port (default 47020). Saved to PORT_FILE,
+        used from the next start; the USB relay reads the same file."""
+        v = appuifw.query(u'Port (1024-65535, 47020 = default)', 'number', self.port)
+        if v is None:
+            return
+        v = int(v)
+        if v < 1024 or v > 65535 or v == ANNOUNCE_PORT:
+            appuifw.note(u'Use 1024-65535, not %d' % ANNOUNCE_PORT, 'error')
+            return
+        try:
+            if v == PORT:
+                if os.path.exists(PORT_FILE):
+                    os.remove(PORT_FILE)
+            else:
+                fh = open(PORT_FILE, 'w')
+                fh.write('%d\n' % v)
+                fh.close()
+        except Exception, e:
+            appuifw.note(u'Saving the port failed: %s' % str(e), 'error')
+            return
+        self.log(u'port set to %d, used after a restart' % v)
+        appuifw.note(u'Port %d saved. Restart SymbioLink to use it.' % v, 'conf')
+        self.status = u'port %d after restart' % v
+        self.redraw()
+
+    def bootstart_on(self):
+        self.set_bootstart(1)
+
+    def bootstart_off(self):
+        self.set_bootstart(0)
 
     def redraw(self, rect=None):
         c = self.canvas
@@ -163,7 +266,7 @@ class Bridge(object):
         state = u'client: waiting'
         if self.conn is not None:
             state = u'client: connected'
-        c.text((6, y), u'port %d  %s' % (PORT, state), fill=0x8FD3FF)
+        c.text((6, y), u'port %d  %s' % (self.port, state), fill=0x8FD3FF)
         y = y + 16
         c.text((6, y), u'announce: %s  rx %d tx %d' %
                (self.announce_on and u'on' or u'off', self.rx, self.tx), fill=0x8FD3FF)
@@ -197,6 +300,63 @@ class Bridge(object):
             self.platform.usb_state = ('error', 'start_exe symbiolink_usb.exe: %s' % str(e))
             self.log(u'usb relay failed: %s' % str(e))
 
+    def set_bootstart(self, enable):
+        try:
+            res = self.handlers.sys_bootstart({'enable': enable})[0]
+            self.status = u'start at boot: %s' % (res['enabled'] and u'on' or u'off')
+            self.log(self.status)
+            try:
+                appuifw.note(self.status, 'conf')
+            except:
+                pass
+        except Exception, e:
+            self.log(u'boot setting failed: %s' % str(e))
+            try:
+                appuifw.note(u'Start at boot: failed', 'error')
+            except:
+                pass
+        self.set_menu()
+        self.redraw()
+
+    def run_after_reply(self):
+        # Make sure the reply really left (queue empty) before acting; give
+        # up waiting after ~5 s.
+        if (self.outq or self.sending) and self.after_tries < 10:
+            self.after_tries = self.after_tries + 1
+            self.after_timer.after(0.5, self.run_after_reply)
+            return
+        self.after_tries = 0
+        job, self.handlers.after_reply = self.handlers.after_reply, None
+        if job is None:
+            return
+        self.log(u'running deferred job (self install)')
+        try:
+            res = job()
+        except Exception, e:
+            self.log(u'deferred job failed: %s' % str(e))
+            self.start_usb()
+            return
+        if type(res) is types.DictType and res.get('exit'):
+            # symbiolink_updater.exe waits for us (and the relay) to exit,
+            # installs the new SIS and starts the app again.
+            # 0.5.1 on an N82: the app was still running 30 s later and the
+            # updater had to kill it. Exit for real: close everything, ask
+            # appuifw to exit, and as the last step kill our own process.
+            self.exit_t0 = time.time()
+            self.log(u'self update: updater started, exiting for update')
+            self.quit_app = 1
+            self.on_exit()
+            return
+        if type(res) is types.DictType:
+            self.log(u'self update: %s' % res.get('error'))
+            rc = res.get('code')
+        else:
+            rc = res
+        # Still alive: the installer did not replace us (an error).
+        self.log(u'deferred job returned %s (%s)' %
+                 (rc, handlers_mod.error_text(rc)))
+        self.start_usb()
+
     def toggle_announce(self):
         self.announce_on = 1 - self.announce_on
         self.redraw()
@@ -208,11 +368,11 @@ class Bridge(object):
     def open_listener(self):
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.bind(('0.0.0.0', PORT))
+            sock.bind(('0.0.0.0', self.port))
             sock.listen(1)
             self.sock = sock
             self.status = u'listening'
-            self.log(u'listening on %d' % PORT)
+            self.log(u'listening on %d' % self.port)
             return 1
         except Exception, e:
             self.sock = None
@@ -300,7 +460,7 @@ class Bridge(object):
         self.rx = self.rx + len(res)
         if not self.saw_first_chunk:
             self.saw_first_chunk = 1
-            self.log(u'rx[%d] %s' % (len(res), proto.hexdump(res, 16)))
+            self.dbg(u'rx[%d] %s' % (len(res), proto.hexdump(res, 16)))
         try:
             frames = self.parser.feed(res)
         except Exception, e:
@@ -312,7 +472,7 @@ class Bridge(object):
         self.arm_recv()
         for frame in frames:
             if self.stream is None:
-                self.log(u'frame type=%d seq=%d len=%d' % (frame.ftype, frame.seq, len(frame.payload)))
+                self.dbg(u'frame type=%d seq=%d len=%d' % (frame.ftype, frame.seq, len(frame.payload)))
             # Exceptions escaping a socket callback vanish silently in PyS60,
             # so catch and log everything here.
             try:
@@ -359,7 +519,7 @@ class Bridge(object):
         self.sending = 1
         self.send_ticks = 0
         if self.stream is None:
-            self.log(u'pump: before send %d' % len(block))
+            self.dbg(u'pump: before send %d' % len(block))
         try:
             gen = getattr(self, 'gen', 0)
             res = self.raw(self.conn).send(block, 0,
@@ -373,7 +533,7 @@ class Bridge(object):
         # scheduler; anything else came back synchronously and no callback will
         # follow, so hand it to the same handler or the queue would stall.
         if self.stream is None:
-            self.log(u'pump: send returned %s' % repr(res))
+            self.dbg(u'pump: send returned %s' % repr(res))
         if res is not None:
             self.sending = 0
             self.on_sent((res,))
@@ -398,7 +558,7 @@ class Bridge(object):
         except:
             sent = 0
         if self.stream is None:
-            self.log(u'sent %d of %d' % (sent, len(self.outq[0])))
+            self.dbg(u'sent %d of %d' % (sent, len(self.outq[0])))
         if sent <= 0:
             sent = len(self.outq[0])
         self.tx = self.tx + sent
@@ -437,7 +597,7 @@ class Bridge(object):
             self.send_err(frame.seq, 'a stream is already running')
             return
         if self.stream is None:
-            self.log(u'dispatch %s' % op)
+            self.dbg(u'dispatch %s' % op)
         try:
             result, payload = self.handlers.dispatch(op, args)
         except Unsupported, e:
@@ -448,7 +608,7 @@ class Bridge(object):
             self.send_err(frame.seq, 'command failed: %s' % str(e))
             return
         if self.stream is None:
-            self.log(u'dispatch %s done, encoding reply' % op)
+            self.dbg(u'dispatch %s done, encoding reply' % op)
         self.send_json(proto.TYPE_RES, frame.seq, result)
         if op == 'screen.stream':
             self.stream = {'seq': frame.seq, 'quality': result['quality'],
@@ -460,6 +620,17 @@ class Bridge(object):
         if payload is not None:
             for part in chunks(payload):
                 self.send_raw(proto.pack(proto.TYPE_DATA, frame.seq, part))
+        if self.handlers.after_reply is not None:
+            # e.g. pkg.install of SymbioLink itself: give the reply time to
+            # leave (Wi-Fi or the USB relay) before the installer kills us.
+            self.after_timer = e32.Ao_timer()
+            self.after_tries = 0
+            self.after_timer.after(1.0, self.run_after_reply)
+        elif op in ('pkg.install', 'pkg.uninstall'):
+            # The installer may have stopped the relay (killed exes, file in
+            # use): start it again. It is single-instance, so this is harmless.
+            self.log(u'%s: %s' % (op, result.get('result', result.get('ok'))))
+            self.start_usb()
 
     # --------------------------------------------------------------- stream
     # One frame in flight at a time: the next capture is only scheduled once
@@ -543,7 +714,7 @@ class Bridge(object):
     def announce(self):
         if self.udp is None or not self.announce_on:
             return
-        info = {'magic': 'symbiolink', 'proto': 1, 'port': PORT,
+        info = {'magic': 'symbiolink', 'proto': 1, 'port': self.port,
                 'name': 'symbiolink', 'model': self.model}
         try:
             self.raw(self.udp).sendto(minijson.dumps(info), 0,
@@ -595,43 +766,114 @@ class Bridge(object):
             self.timer.cancel()
         except:
             pass
+        for t in ('stream_timer', 'after_timer'):
+            try:
+                getattr(self, t).cancel()
+            except:
+                pass
         if self.conn is not None:
             try:
                 self.conn.shutdown(2)
             except:
                 pass
+            if self.quit_app:
+                try:
+                    self.conn.close()
+                except:
+                    pass
             self.conn = None
         appuifw.app.exit_key_handler = None
+        if self.quit_app:
+            # graceful exit request first; it takes effect when the script
+            # returns (PyS60 1.4.5 has no immediate exit call)
+            try:
+                appuifw.app.set_exit()
+            except:
+                pass
         self.lock.signal()
+
+    def exit_for_update(self):
+        """Last step of a self-update handover: the process must be gone so
+        symbiolink_updater.exe can replace it. set_exit() alone was not
+        enough on the N82 (0.5.1: still running after 30 s), so the app
+        kills its own process (RProcess::Kill via _symbiolink.pyd)."""
+        t0 = getattr(self, 'exit_t0', None) or time.time()
+        log('exiting for update: %.1f s after handover, set_exit + self kill'
+            % (time.time() - t0))
+        try:
+            appuifw.app.set_exit()
+        except:
+            pass
+        try:
+            for name, sid, prio, exit_type, is_self in self.platform.procs():
+                if is_self:
+                    log('exiting for update: killing own process %s' % str(name))
+                    self.platform.kill_proc(name)
+        except Exception, e:
+            log('exiting for update: self kill failed (%s), returning' % str(e))
+
+    def at_boot(self):
+        try:
+            up = self.platform.uptime_s()
+        except Exception:
+            return 0
+        return up >= 0 and up < BOOT_WINDOW_S
+
+    def boot_disabled(self):
+        """True when started by the startup list while boot start is off."""
+        try:
+            if self.handlers.bootstart_state()['enabled']:
+                return 0
+        except Exception:
+            return 0
+        up = self.platform.uptime_s()
+        return up >= 0 and up < BOOT_WINDOW_S
 
     def start(self):
         log('symbiolink ' + VERSION + ' starting')
+        if self.boot_disabled():
+            log('started at boot but boot start is off (%s): exiting'
+                % handlers_mod.BOOT_OFF_FLAG)
+            return self
         try:
             self.model = u'%s' % (self.platform.info().get('model') or u'Symbian')
         except Exception:
             self.model = u'Symbian'
         self.setup_ui()
         self.redraw()
+        try:
+            self.ap_id = handlers_mod.ensure_access_point(not self.at_boot())
+            log('access point: %s' % self.ap_id)
+        except Exception, e:
+            log('access point setup failed: %s' % str(e))
         self.open_listener()
         self.open_announcer()
         self.start_usb()
         self.timer.after(TICK, self.on_tick)
         self.lock.wait()
+        if self.quit_app:
+            log('exiting for update: main loop left %.1f s after handover'
+                % (time.time() - (getattr(self, 'exit_t0', None) or time.time())))
         try:
             self.timer.cancel()
         except:
             pass
-        try:
-            if self.sock is not None:
-                self.sock.close()
-        except:
-            pass
-        try:
-            if self.udp is not None:
-                self.udp.close()
-        except:
-            pass
+        if not self.quit_app:
+            # A socket with an accept still armed may block close(); on a
+            # self-update the process is killed below instead.
+            try:
+                if self.sock is not None:
+                    self.sock.close()
+            except:
+                pass
+            try:
+                if self.udp is not None:
+                    self.udp.close()
+            except:
+                pass
         log('symbiolink exit')
+        if self.quit_app:
+            self.exit_for_update()
         return self
 
 

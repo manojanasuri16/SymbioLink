@@ -78,6 +78,58 @@ class FakePlatform(object):
     def inject_key(self, scan, action):
         self.keys.append((scan, action))
 
+    # 0.5.0: packages, apps, processes (tuples as _symbiolink returns them)
+    install_rc = 0
+    installs = []
+    uninstalls = []
+    killed = []
+    started = []
+
+    def native_capability(self, func, cap, what):
+        return {'state': 'ok', 'detail': what}
+
+    def install(self, path, drive, overwrite=1):
+        self.installs.append((path, drive, overwrite))
+        return self.install_rc
+
+    def uninstall(self, uidhex):
+        self.uninstalls.append(uidhex)
+        return 0
+
+    def apps(self):
+        return [('e7a3d601', u'SymbioLink', u'C:\\sys\\bin\\SymbioLink_0xe7a3d601.exe'),
+                ('10005a22', u'Calculator', u'Z:\\sys\\bin\\calcsoft.exe'),
+                ('10005901', u'Clock', u'Z:\\sys\\bin\\clock.exe'),
+                ('10005902', u'Clock world', u'Z:\\sys\\bin\\clockw.exe')]
+
+    def start_app(self, uidhex):
+        self.started.append(uidhex)
+        return 0
+
+    def procs(self):
+        return [(u'ekern.exe[100041af]0001', '100041af', 400, 3, 0),
+                (u'SysAp.exe[100058f3]0001', '100058f3', 300, 3, 0),
+                (u'SymbioLink_0xe7a3d601[e7a3d601]0001', 'e7a3d601', 350, 3, 1),
+                (u'symbiolink_usb.exe[e7a3d5f8]0001', 'e7a3d5f8', 350, 3, 0),
+                (u'calcsoft.exe[10005a22]0001', '10005a22', 350, 3, 0),
+                (u'dead.exe[10005a99]0001', '10005a99', 350, 0, 0)]
+
+    def kill_proc(self, fullname):
+        self.killed.append(fullname)
+        return 0
+
+    # 0.5.1: self-update through symbiolink_updater.exe
+    updater_missing = 0
+    uptime = 45
+
+    def start_updater(self, path, drive, uidhex):
+        if self.updater_missing:
+            raise OSError('KErrNotFound')
+        self.updater_starts.append((path, drive, uidhex))
+
+    def uptime_s(self):
+        return self.uptime
+
     def send_char(self, code):
         self.chars.append(code)
 
@@ -287,6 +339,208 @@ class HandlersTest(unittest.TestCase):
         self.assertTrue(os.path.isdir(folder))
         self.h.dispatch('fs.rm', {'path': folder})
         self.assertFalse(os.path.exists(folder))
+
+
+def write_sis(path, uid_bytes):
+    fh = open(path, 'wb')
+    fh.write('\x7a\x1a\x20\x10' + '\0\0\0\0' + uid_bytes + 'payload')
+    fh.close()
+
+
+class AdbOpsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.p = FakePlatform(self.tmp)
+        self.p.installs, self.p.uninstalls, self.p.killed, self.p.started = [], [], [], []
+        self.p.updater_starts = []
+        self.p.install_rc = 0
+        self.h = handlers.Handlers(self.p, 'test 0.5')
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_sis_uid(self):
+        path = os.path.join(self.tmp, 'a.sis')
+        write_sis(path, '\x01\xd6\xa3\xe7')
+        self.assertEqual(handlers.sis_uid(path), 'e7a3d601')
+        fh = open(path, 'wb'); fh.write('nope'); fh.close()
+        self.assertEqual(handlers.sis_uid(path), None)
+
+    def test_norm_uid(self):
+        self.assertEqual(handlers.norm_uid('0xE7A3D601'), 'e7a3d601')
+        self.assertEqual(handlers.norm_uid('5a22'), '00005a22')
+        self.assertRaises(handlers.Unsupported, handlers.norm_uid, 'xyz')
+        self.assertRaises(handlers.Unsupported, handlers.norm_uid, '123456789')
+
+    def test_install_other_package(self):
+        path = os.path.join(self.tmp, 'b.sis')
+        write_sis(path, '\xcd\xab\x00\x20')
+        res, _ = self.h.dispatch('pkg.install', {'path': path, 'drive': 'e'})
+        self.assertEqual(res['ok'], True)
+        self.assertEqual(res['uid'], '2000abcd')
+        self.assertEqual(res['result'], 'ok')
+        self.assertEqual(self.p.installs, [(path, 'E', 1)])
+        self.assertEqual(self.h.after_reply, None)
+
+    def test_install_error_is_mapped(self):
+        path = os.path.join(self.tmp, 'c.sis')
+        write_sis(path, '\xcd\xab\x00\x20')
+        self.p.install_rc = -30475
+        res, _ = self.h.dispatch('pkg.install', {'path': path})
+        self.assertEqual(res['ok'], False)
+        self.assertEqual(res['code'], -30475)
+        self.assertTrue(res['result'].find('Open4All') >= 0)
+
+    def test_install_bad_args(self):
+        self.assertRaises(handlers.Unsupported, self.h.dispatch, 'pkg.install', {})
+        self.assertRaises(handlers.Unsupported, self.h.dispatch, 'pkg.install',
+                          {'path': os.path.join(self.tmp, 'missing.sis')})
+        path = os.path.join(self.tmp, 'd.sis')
+        write_sis(path, '\xcd\xab\x00\x20')
+        self.assertRaises(handlers.Unsupported, self.h.dispatch, 'pkg.install',
+                          {'path': path, 'drive': 'D'})
+
+    def test_install_self_hands_over_to_updater(self):
+        self.p.updater_starts = []
+        self.p.killed = []
+        path = os.path.join(self.tmp, 'self.sis')
+        write_sis(path, '\x01\xd6\xa3\xe7')
+        res, _ = self.h.dispatch('pkg.install', {'path': path, 'drive': 'E'})
+        self.assertEqual(res['ok'], True)
+        self.assertEqual(res['self'], True)
+        self.assertEqual(res['detail'], 'handing over to the updater, reconnect in ~40 s')
+        self.assertEqual(self.p.installs, [])       # not yet: after the reply
+        self.assertEqual(self.p.updater_starts, [])
+        out = self.h.after_reply()
+        self.assertEqual(out['exit'], 1)            # the server exits now
+        self.assertEqual(self.p.updater_starts, [(path, 'E', 'e7a3d601')])
+        self.assertEqual(self.p.installs, [])       # the updater installs
+        self.assertEqual(self.p.killed, [])         # and stops the relay itself
+
+    def test_install_self_without_updater_falls_back(self):
+        self.p.updater_missing = 1
+        self.p.killed = []
+        path = os.path.join(self.tmp, 'self.sis')
+        write_sis(path, '\x01\xd6\xa3\xe7')
+        res, _ = self.h.dispatch('pkg.install', {'path': path, 'drive': 'C'})
+        self.assertEqual(res['self'], True)
+        out = self.h.after_reply()
+        self.assertEqual(out['exit'], 0)
+        self.assertEqual(out['code'], 0)
+        self.assertTrue(out['error'].find('updater not started') >= 0)
+        self.assertEqual(self.p.installs, [(path, 'C', 1)])
+        # the USB relay is stopped first so its exe can be replaced
+        self.assertEqual(self.p.killed, [u'symbiolink_usb.exe[e7a3d5f8]0001'])
+
+    def test_info_reports_uptime_and_boot_start(self):
+        res, _ = self.h.dispatch('info', {})
+        self.assertEqual(res['uptime_s'], 45)
+        self.assertEqual(res['started_at_boot'], True)
+        self.p.uptime = 4000
+        h = handlers.Handlers(self.p, 'symbiolink test')
+        res, _ = h.dispatch('info', {})
+        self.assertEqual(res['uptime_s'], 4000)
+        self.assertEqual(res['started_at_boot'], False)
+
+    def test_proc_kill_by_exe_or_caption(self):
+        for name in ('Calcsoft', 'CALCSOFT.EXE', 'Calculator'):
+            self.p.killed = []
+            res, _ = self.h.dispatch('proc.kill', {'name': name})
+            self.assertEqual(res['killed'], [u'calcsoft.exe[10005a22]0001'])
+        self.assertRaises(handlers.Unsupported, self.h.dispatch, 'proc.kill',
+                          {'name': 'SymbioLink'})
+
+    def test_uninstall(self):
+        res, _ = self.h.dispatch('pkg.uninstall', {'uid': '0x10005A22'})
+        self.assertEqual(res['ok'], True)
+        self.assertEqual(self.p.uninstalls, ['10005a22'])
+        self.assertRaises(handlers.Unsupported, self.h.dispatch, 'pkg.uninstall',
+                          {'uid': 'e7a3d601'})
+
+    def test_app_list_and_start(self):
+        res, _ = self.h.dispatch('app.list', {})
+        self.assertEqual(len(res['apps']), 4)
+        self.assertEqual(res['apps'][1]['caption'], u'Calculator')
+        res, _ = self.h.dispatch('app.start', {'name': 'calc'})
+        self.assertEqual(res['uid'], '10005a22')
+        res, _ = self.h.dispatch('app.start', {'name': 'clock'})   # exact match wins
+        self.assertEqual(res['uid'], '10005901')
+        self.assertRaises(handlers.Unsupported, self.h.dispatch, 'app.start', {'name': 'zzz'})
+        res, _ = self.h.dispatch('app.start', {'uid': '0x10005a22'})
+        self.assertEqual(self.p.started, ['10005a22', '10005901', '10005a22'])
+
+    def test_proc_list(self):
+        res, _ = self.h.dispatch('proc.list', {})
+        names = [p['name'] for p in res['procs']]
+        self.assertTrue(u'calcsoft.exe[10005a22]0001' in names)
+        me = [p for p in res['procs'] if p['self']][0]
+        self.assertEqual(me['sid'], 'e7a3d601')
+        dead = [p for p in res['procs'] if p['sid'] == '10005a99'][0]
+        self.assertEqual(dead['running'], False)
+        self.assertEqual(dead['exit_type'], 'kill')
+
+    def test_proc_kill_rules(self):
+        res, _ = self.h.dispatch('proc.kill', {'name': 'calcsoft.exe'})
+        self.assertEqual(res['killed'], [u'calcsoft.exe[10005a22]0001'])
+        self.assertRaises(handlers.Unsupported, self.h.dispatch, 'proc.kill',
+                          {'uid': 'e7a3d601'})
+        self.assertRaises(handlers.Unsupported, self.h.dispatch, 'proc.kill',
+                          {'uid': 'e7a3d601', 'force': True})
+        self.assertRaises(handlers.Unsupported, self.h.dispatch, 'proc.kill',
+                          {'name': 'sysap'})
+        res, _ = self.h.dispatch('proc.kill', {'name': 'sysap', 'force': True})
+        self.assertEqual(res['killed'], [u'SysAp.exe[100058f3]0001'])
+        self.assertRaises(handlers.Unsupported, self.h.dispatch, 'proc.kill',
+                          {'uid': '10005a99'})   # not running
+
+    def test_reboot_is_reported_unavailable(self):
+        try:
+            self.h.dispatch('sys.reboot', {})
+        except handlers.Unsupported, e:
+            self.assertTrue(str(e).find('RStarterSession') >= 0)
+        else:
+            self.fail('sys.reboot should raise')
+        caps = self.h.dispatch('caps', {})[0]['caps']
+        self.assertEqual(caps['reboot']['state'], 'unsupported')
+        for key in ('install', 'apps', 'processes', 'kill', 'logs', 'bootstart'):
+            self.assertTrue(caps.has_key(key))
+
+    def test_log_read_and_list(self):
+        path = os.path.join(self.tmp, 'x_log.txt')
+        fh = open(path, 'wb'); fh.write('0123456789'); fh.close()
+        res, data = self.h.dispatch('log.read', {'path': path, 'offset': 3, 'max': 4})
+        self.assertEqual(data, '3456')
+        self.assertEqual(res['offset'], 7)
+        self.assertEqual(res['file_size'], 10)
+        res, data = self.h.dispatch('log.read', {'path': path, 'offset': -2})
+        self.assertEqual(data, '89')
+        res, data = self.h.dispatch('log.read', {'path': path, 'offset': 10})
+        self.assertEqual(data, '')
+        self.assertEqual(res['size'], 0)
+        res, data = self.h.dispatch('log.read', {'path': path, 'offset': 50})   # truncated
+        self.assertEqual(data, '0123456789')
+        self.assertRaises(handlers.Unsupported, self.h.dispatch, 'log.read',
+                          {'path': os.path.join(self.tmp, 'none.txt')})
+        old = handlers.LOG_DIRS
+        handlers.LOG_DIRS = [self.tmp + os.sep]
+        try:
+            res, _ = self.h.dispatch('log.list', {})
+        finally:
+            handlers.LOG_DIRS = old
+        self.assertEqual([e['size'] for e in res['logs']], [10])
+
+    def test_bootstart_flag(self):
+        old = handlers.BOOT_OFF_FLAG
+        handlers.BOOT_OFF_FLAG = os.path.join(self.tmp, 'boot_off.txt')
+        try:
+            self.assertEqual(self.h.dispatch('sys.bootstart', {})[0]['enabled'], True)
+            self.h.dispatch('sys.bootstart', {'enable': False})
+            self.assertTrue(os.path.exists(handlers.BOOT_OFF_FLAG))
+            self.assertEqual(self.h.bootstart_state()['enabled'], False)
+            self.h.dispatch('sys.bootstart', {'enable': True})
+            self.assertFalse(os.path.exists(handlers.BOOT_OFF_FLAG))
+        finally:
+            handlers.BOOT_OFF_FLAG = old
 
 
 class UsbCapability(unittest.TestCase):

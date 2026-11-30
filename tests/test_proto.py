@@ -265,7 +265,7 @@ class SymdbCli(unittest.TestCase):
         self.assertIn("connected to", text)
         code, text = self.run_cli("shell", "info")
         self.assertEqual(code, 0, text)
-        self.assertIn("Fake N79", text)
+        self.assertIn("Simulated phone", text)
 
     def test_input_key_and_text(self):
         code, text = self.run_cli("-s", self.address, "input", "key", "menu", "select")
@@ -349,6 +349,206 @@ class SymdbCli(unittest.TestCase):
             dev.close()
         with open(sis_path(), "rb") as fh:
             self.assertEqual(blob, fh.read())
+
+    # ------------------------------------------------ 0.5.0 adb-style ops
+    def _fake_sis(self, uid_hex):
+        path = os.path.join(self.out.name, "pkg_%s.sis" % uid_hex)
+        with open(path, "wb") as fh:
+            fh.write(bytes.fromhex("7a1a2010") + b"\0\0\0\0" +
+                     int(uid_hex, 16).to_bytes(4, "little") + b"rest of the sis")
+        return path
+
+    def test_install_and_uninstall(self):
+        sis = self._fake_sis("2000abcd")
+        code, text = self.run_cli("-s", self.address, "install", sis, "--drive", "E")
+        self.assertEqual(code, 0, text)
+        self.assertIn("package uid 0x2000abcd", text)
+        self.assertIn("installed to E", text)
+        self.assertEqual(self.phone.installed, {"2000abcd": "E"})
+        # the temporary copy is removed again
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "Data", "symdb_install.sis")))
+        code, text = self.run_cli("-s", self.address, "shell", "pm", "list")
+        self.assertIn("0x2000abcd", text)
+        code, text = self.run_cli("-s", self.address, "uninstall", "0x2000abcd")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.phone.installed, {})
+        code, text = self.run_cli("-s", self.address, "uninstall", "2000abcd")
+        self.assertEqual(code, 1, text)
+        self.assertIn("KErrNotFound", text)
+
+    def test_install_self_reports_reconnect(self):
+        sis = self._fake_sis("e7a3d601")
+        code, text = self.run_cli("-s", self.address, "install", sis, "--no-wait")
+        self.assertEqual(code, 0, text)
+        self.assertIn("handing over to the updater, reconnect in ~40 s", text)
+
+    def _real_sis(self, name, uids):
+        """A minimal SIS whose (uncompressed) controller holds one SISInfo per
+        UID: the outer package first, the rest as embedded packages."""
+        import struct
+
+        def field(ftype, body):
+            pad = b"\0" * ((4 - len(body) % 4) % 4)
+            return struct.pack("<LL", ftype, len(body)) + body + pad
+        ctrl = b"".join(field(14, field(9, struct.pack("<L", int(u, 16))) + b"info")
+                        for u in uids)
+        compressed = field(3, struct.pack("<LQ", 0, len(ctrl)) + ctrl)
+        contents = field(12, compressed + field(30, b""))
+        path = os.path.join(self.out.name, name)
+        with open(path, "wb") as fh:
+            fh.write(bytes.fromhex("7a1a2010") + b"\0\0\0\0" +
+                     int(uids[0], 16).to_bytes(4, "little") + b"\0\0\0\0" + contents)
+        return path
+
+    def test_sis_packages_lists_embedded(self):
+        from symbiolink.device import sis_packages
+        sis = self._real_sis("b.sis", ["e7a3d601", "2000b1a0", "e7a3d5f9"])
+        self.assertEqual(sis_packages(sis), ["e7a3d601", "2000b1a0", "e7a3d5f9"])
+        self.assertEqual(sis_packages(self._fake_sis("2000abcd")), [])
+
+    def test_self_install_uses_app_only_and_installs_updater_first(self):
+        os.makedirs(os.path.join(self.out.name, "rel"))
+        bundle = self._real_sis(os.path.join("rel", "SymbioLink.sis"),
+                                ["e7a3d601", "2000b1a0", "e7a3d5f9"])
+        app = self._real_sis(os.path.join("rel", "SymbioLink-app.sis"), ["e7a3d601"])
+        upd = self._real_sis(os.path.join("rel", "SymbioLink-updater.sis"), ["e7a3d5f9"])
+        code, text = self.run_cli("-s", self.address, "install", bundle, "--no-wait")
+        self.assertEqual(code, 0, text)
+        self.assertIn("using %s" % app, text)
+        self.assertEqual(self.phone.install_log,
+                         [("e7a3d5f9", os.path.getsize(upd)),
+                          ("e7a3d601", os.path.getsize(app))])
+        self.assertEqual(self.phone.installed, {"e7a3d5f9": "C"})
+        self.assertIn("handing over to the updater", text)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "Data", "symdb_updater.sis")))
+
+    def test_self_install_refuses_bundle_without_app_only(self):
+        os.makedirs(os.path.join(self.out.name, "lone"))
+        bundle = self._real_sis(os.path.join("lone", "SymbioLink.sis"),
+                                ["e7a3d601", "e7a3d5f9"])
+        code, text = self.run_cli("-s", self.address, "install", bundle, "--no-wait")
+        self.assertNotEqual(code, 0, text)
+        self.assertIn("is a bundle", text)
+        self.assertEqual(self.phone.install_log, [])
+
+    def test_kill_by_exe_name_and_caption(self):
+        for name in ("Calcsoft", "CALCSOFT.exe", "calculator"):
+            self.run_cli("-s", self.address, "shell", "start", "calc")
+            code, text = self.run_cli("-s", self.address, "shell", "kill", name)
+            self.assertEqual(code, 0, text)
+            self.assertIn("killed calcsoft.exe[10005a22]0001", text)
+
+    def test_info_reports_uptime(self):
+        code, text = self.run_cli("-s", self.address, "shell", "info")
+        self.assertEqual(code, 0, text)
+        self.assertIn('"uptime_s":', text)
+        self.assertIn('"started_at_boot": true', text)
+
+    def test_install_corrupt_fails(self):
+        bad = os.path.join(self.out.name, "bad.sis")
+        with open(bad, "wb") as fh:
+            fh.write(b"not a sis file at all")
+        code, text = self.run_cli("-s", self.address, "install", bad)
+        self.assertEqual(code, 1, text)
+        self.assertIn("KSWInstErrFileCorrupted", text)
+
+    def test_uninstall_self_needs_force(self):
+        code, text = self.run_cli("-s", self.address, "uninstall", "0xE7A3D601")
+        self.assertEqual(code, 2, text)
+        self.assertIn("refusing to uninstall SymbioLink", text)
+
+    def test_pm_list_start_ps_kill(self):
+        code, text = self.run_cli("-s", self.address, "shell", "pm", "list")
+        self.assertEqual(code, 0, text)
+        self.assertIn("Calculator", text)
+        self.assertIn("UID", text)
+        code, text = self.run_cli("-s", self.address, "shell", "start", "calc")
+        self.assertEqual(code, 0, text)
+        self.assertIn("started 0x10005a22", text)
+        code, text = self.run_cli("-s", self.address, "shell", "am", "start", "0x10005901")
+        self.assertEqual(code, 0, text)
+        code, text = self.run_cli("-s", self.address, "shell", "ps")
+        self.assertIn("calcsoft.exe[10005a22]0001", text)
+        self.assertIn("*SymbioLink_0xe7a3d601", text)
+        code, text = self.run_cli("-s", self.address, "shell", "kill", "calcsoft")
+        self.assertEqual(code, 0, text)
+        self.assertIn("killed calcsoft.exe[10005a22]0001", text)
+        code, text = self.run_cli("-s", self.address, "shell", "kill", "0x10005a22")
+        self.assertEqual(code, 2, text)
+        self.assertIn("no running process", text)
+
+    def test_kill_refuses_self_and_core(self):
+        code, text = self.run_cli("-s", self.address, "shell", "kill", "0xe7a3d601")
+        self.assertEqual(code, 2, text)
+        self.assertIn("server itself", text)
+        code, text = self.run_cli("-s", self.address, "shell", "kill", "SysAp")
+        self.assertEqual(code, 2, text)
+        self.assertIn("core system process", text)
+        code, text = self.run_cli("-s", self.address, "shell", "kill", "SysAp", "--force")
+        self.assertEqual(code, 0, text)
+
+    def test_logcat(self):
+        os.makedirs(os.path.join(self.tmp.name, "Data"), exist_ok=True)
+        log = os.path.join(self.tmp.name, "Data", "app_log.txt")
+        with open(log, "w") as fh:
+            fh.write("line one\nline two\n")
+        code, text = self.run_cli("-s", self.address, "logcat", "C:\\Data\\app_log.txt",
+                                  "--from-start")
+        self.assertEqual(code, 0, text)
+        self.assertIn("line one\nline two", text)
+        code, text = self.run_cli("-s", self.address, "logcat", "--list")
+        self.assertIn("app_log.txt", text)
+        code, text = self.run_cli("-s", self.address, "logcat", "C:\\Data\\app_log.txt",
+                                  "--tail", "9")
+        self.assertEqual(text, "line two\n")
+
+    def test_logcat_follow_sees_appended_lines(self):
+        import subprocess
+        log = os.path.join(self.tmp.name, "f_log.txt")
+        with open(log, "w") as fh:
+            fh.write("first\n")
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "symbiolink.cli", "-s", self.address, "logcat",
+             "E:\\f_log.txt", "-f", "--interval", "0.1"],
+            stdout=subprocess.PIPE, env=self.env)
+        try:
+            import time as _t
+            _t.sleep(1.0)
+            with open(log, "a") as fh:
+                fh.write("second\n")
+            _t.sleep(1.0)
+        finally:
+            proc.terminate()
+            out = proc.communicate(timeout=10)[0].decode()
+        self.assertIn("first\nsecond\n", out)
+
+    def test_reboot_reports_unavailable(self):
+        code, text = self.run_cli("-s", self.address, "reboot")
+        self.assertEqual(code, 2, text)
+        self.assertIn("reboot not available", text)
+
+    def test_bootstart_toggle(self):
+        code, text = self.run_cli("-s", self.address, "bootstart", "off")
+        self.assertEqual(code, 0, text)
+        self.assertIn("start at boot: off", text)
+        self.assertFalse(self.phone.boot_enabled)
+
+    def test_wait_for_device(self):
+        code, text = self.run_cli("-s", self.address, "wait-for-device", "--timeout", "5")
+        self.assertEqual(code, 0, text)
+        self.assertIn("device ready: " + self.address, text)
+
+    def test_wait_for_device_times_out(self):
+        code, text = self.run_cli("-s", "127.0.0.1:1", "wait-for-device", "--timeout", "2")
+        self.assertEqual(code, 1, text)
+        self.assertIn("no device within", text)
+
+    def test_caps_report_new_features(self):
+        code, text = self.run_cli("-s", self.address, "caps")
+        self.assertEqual(code, 0, text)
+        for key in ("install", "apps", "processes", "kill", "reboot", "logs", "bootstart"):
+            self.assertIn('"%s"' % key, text)
+
 
 
 if __name__ == "__main__":

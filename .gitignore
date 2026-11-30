@@ -14,6 +14,9 @@ phone/native/symbiolink_usb/group/*.uid.*
 *.sisx
 # the phone installer bundled in the Python package (scripts/build_sis.sh)
 !src/symbiolink/data/SymbioLink.sis
+!src/symbiolink/data/SymbioLink-app.sis
+!src/symbiolink/data/SymbioLink-updater.sis
+!phone/vendor/PythonForS60_1_4_5_3rdEd.sis
 
 # signing keys: never commit these
 cert/
@@ -29,3 +32,4 @@ __pycache__/
 
 # uv
 .venv/
+phone/native/_symbiolink/swinst/

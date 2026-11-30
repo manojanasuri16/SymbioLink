@@ -85,22 +85,80 @@ the N79 yet, or the 0.3.5 run did not record it.
 | `Image.save` quality argument | quality 30 and 50 give different fps, sizes not recorded | confirm the quality value changes the output size |
 | Input poll lag | measured at about 0.4 s in an earlier run | re-measure with the stream running |
 
+## Hardware results for 0.5.0 on the N82 (FP1, Open4All), 2026-11-30
+
+| Item | Result |
+|---|---|
+| `caps` | all ok (install/TrustedUI, kill/PowerMgmt, keys/SwEvent) |
+| `shell pm list` | 140 apps |
+| `shell ps` | 127 processes |
+| `shell start` Calculator | ok |
+| `shell kill` by UID and by name | ok; SysAp (core) and SymbioLink itself refused |
+| Silent install (RetroKeyTest) | ok, about 7 s, then started |
+| Silent uninstall | ok |
+| `logcat --list` / `logcat -f` | ok |
+| USB | one `symdb` client at a time |
+| Self-update (`symdb install SymbioLink.sis`) | **failed**: `deferred job returned -30477` (KSWInstErrFileInUse), and the killed `symbiolink_usb.exe` was never restarted, so USB stayed dead. Fixed in 0.5.1 by `symbiolink_updater.exe` (own package) and a relay restart after every install; **pending test** |
+| `sys.reboot` | unsupported (no public restart API) |
+
+## 0.5.1 self-update on the N82, 2026-11-30: failed
+
+Updater log: `symbiolink_updater 0.5.1 starting` ... `still running after 30 s,
+killing` (app and relay) ... `installing to C: (642344 bytes)`, then nothing;
+the app never restarted and the phone stayed on 0.5.1. Cause: the SIS handed
+over was the full bundle, which embeds the updater package `0xE7A3D5F9`; with
+kill-app allowed the installer closed the running updater (the install's own
+client) and the install aborted. The app also did not exit by itself within
+30 s of the handover.
+
+## Implemented in 0.5.2, pending hardware test
+
+| Item | Hardware check |
+|---|---|
+| `build_sis.sh` builds `SymbioLink.sis` (bundle), `SymbioLink-app.sis`, `SymbioLink-updater.sis` | sisinfo: bundle = app + 0x2000b1a0 + 0xe7a3d5f9; app-only and updater-only have no embedded packages |
+| `symdb install SymbioLink.sis` installs `SymbioLink-updater.sis` first (ordinary install), then hands the app-only SIS over; refuses a bundle without an app-only sibling | prints `updater package: ok`, `... using SymbioLink-app.sis`, `updated: symbiolink 0.5.1 -> symbiolink 0.5.2` |
+| Updater 0.5.2: kill-app not allowed, refuses a SIS embedding `0xE7A3D5F9` | `E:\symbiolink_updater_log.txt`: `symbiolink_updater 0.5.2 starting`, `app and relay gone after N ms` (not `still running after 30 s`), `install result 0`, `StartApp` |
+| App exit after handover (`set_exit` + self kill) | `symbiolink_log.txt`: `exiting for update: ... s after handover` within a few seconds |
+| Against a phone on server 0.5.1 + updater 0.5.1 | the first run is handled by the 0.5.1 updater (it gets the app-only SIS); expect its 30 s wait, then `install result 0` |
+
+## Implemented in 0.5.1, pending hardware test
+
+| Item | Hardware check |
+|---|---|
+| Self-update through `symbiolink_updater.exe` (UID 0xE7A3D5F9, own embedded SIS) | **failed 2026-11-30, see above; fixed in 0.5.2.** `symdb install SymbioLink.sis` prints `updated: symbiolink 0.5.1 -> …` (needs a newer build to see a version change); `E:\symbiolink_updater_log.txt` shows wait / install result 0 / StartApp |
+| Relay restarted after every install/uninstall | USB still works after `symdb install` of another SIS |
+| `shell kill Calcsoft` / `Calcsoft.exe` / `Calculator` | kills `calcsoft` |
+| Quieter log (per-frame lines only with `C:\Data\symbiolink_debug.txt`) | `logcat` shows connects, installs, no `pump:` lines |
+| `shell info` `uptime_s`, `started_at_boot` | true after a phone restart with boot start on |
+
+## Implemented in 0.5.0, pending hardware test (developer-unlocked phone)
+
+| Item | API | Hardware check |
+|---|---|---|
+| `symdb install` / `pkg.install` (C: and E:) | `SwiUI::RSWInstSilentLauncher::SilentInstall`, loaded by ordinal from `swinstcli.dll` | install a small test SIS to C: then E:, no prompt on the phone |
+| Self-update (`symdb install SymbioLink.sis`) | 0.5.0: in-process, failed with -30477 on the N82; 0.5.1: `symbiolink_updater.exe` | see the 0.5.1 table |
+| `symdb uninstall` / `pkg.uninstall` | `RSWInstSilentLauncher::SilentUninstall` | test SIS gone from `pm list` |
+| `symdb shell pm list` / `app.list` | `RApaLsSession::GetAllApps/GetNextApp` | list shows UIDs, captions, exe paths |
+| `symdb shell start` / `app.start` | `RApaLsSession::StartApp` + `CApaCommandLine` | app comes to the foreground (`screencap`) |
+| `symdb shell ps` / `proc.list` | `TFindProcess` + `RProcess` | SymbioLink row marked `*` |
+| `symdb shell kill` / `proc.kill` | `RProcess::Kill` (PowerMgmt) | started app disappears from `ps` |
+| `symdb logcat` (`-f`, `--list`) | pure Python `log.read` / `log.list` | follows `E:\symbiolink_log.txt` live |
+| Start at boot | startup list resource `[e7a3d601].rsc` (`STARTUP_ITEM_INFO`) | phone restart, `wait-for-device` without touching the phone; `bootstart off` keeps it from starting |
+| `symdb wait-for-device` | client retry loop | after self-update and after a manual restart |
+| FP1 (N82) | swinstcli ordinals 8/11/13/31/32 checked against the FP1 SDK stub (shared ones match) | the same list on the N82 |
+
 ## Blocked
 
 | Item | Blocked on |
 |---|---|
 | Touch injection (S60 5th Edition / Symbian^3) | a device with a touchscreen; the same `SwEvent` route as key injection |
-| Process listing (`shell ps`) | native helper using `TFindProcess` |
-| App list / launch / kill (`apps`, `shell am`) | native helper using `RApaLsSession` (list/start need no capability; kill needs `PowerMgmt`) |
-| `symdb install` / `uninstall` | no public Software Install API; the installer UI is the only documented route |
-| Silent SIS install from the bridge | the same; installs are confirmed on the phone |
-| Install to a different drive than Python for S60 | needs an `rscfix` helper built for this app id (RetroSend/RetroTorch have one; not ported yet) |
+| `symdb reboot` | no restart API in the public S60 3rd SDKs (`RStarterSession` not shipped); reported as unsupported |
 
 ## Not started (later phases)
 
 | Phase | Content |
 |---|---|
-| 4 | app/process management, logs, `reboot`, SIS install |
+| 4 | done in 0.5.0 except `reboot` (no API); hardware test pending |
 | 5 | connection management and polished CLIs (Ctrl+R reconnect is done) |
 | 6 | S60 3rd FP1, S60 5th Edition, Symbian^3 adapters and device profiles |
 
@@ -112,7 +170,7 @@ Phases 2 and 3 are done for the N79 (keys and stream); touch is blocked.
 - The phone cannot report who connected, so discovery runs phone → PC.
 - Stream capped at about 10 fps by the phone's JPEG encode.
 - Keypad autolock blocks injected keys until the phone is unlocked (LSK then `*`).
-- No process or app list yet.
+- No reboot API. Start at boot is reliable only when SymbioLink is on C:.
 - `symdb caps` states are per device and per build: a phone without
   `_symbiolink.pyd` reports `degraded` for screen capture.
 - `input` reports `ok` only when the running process holds `SwEvent`; a

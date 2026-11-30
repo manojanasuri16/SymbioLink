@@ -22,6 +22,184 @@ except Exception:
 
 KEY_ACTIONS = {'press': 0, 'down': 1, 'up': 2}
 
+SELF_UID = 'e7a3d601'          # the SymbioLink app package / SID
+RELAY_SID = 'e7a3d5f8'         # symbiolink_usb.exe
+EXIT_PENDING = 3               # TExitType: Kill 0, Terminate 1, Panic 2, Pending 3
+EXIT_TYPES = {0: 'kill', 1: 'terminate', 2: 'panic', 3: 'running'}
+SELF_RESTART_S = 40            # what pkg.install tells the PC to wait
+UPDATER_EXE = u'symbiolink_updater.exe'   # own package, UID 0xE7A3D5F9
+BOOT_WINDOW_S = 120            # started this soon after boot = started at boot
+LOG_READ_MAX = 65536
+BOOT_OFF_FLAG = 'C:\\Data\\symbiolink_boot_off.txt'
+# Remembered Wi-Fi access point (IAP id), so the app never asks again.
+AP_FILE = 'C:\\Data\\symbiolink_ap.txt'
+
+
+def saved_ap():
+    try:
+        fh = open(AP_FILE, 'r')
+        try:
+            return int(fh.read().strip())
+        finally:
+            fh.close()
+    except Exception:
+        return None
+
+
+def save_ap(apid):
+    fh = open(AP_FILE, 'w')
+    fh.write('%d\n' % apid)
+    fh.close()
+
+
+_ACTIVE_AP = []
+
+
+def apply_ap(apid):
+    """Make apid the default and bring the connection up now (setting the
+    default alone does not connect, so the phone stayed off Wi-Fi)."""
+    import socket
+    ap = socket.access_point(apid)
+    socket.set_default_access_point(ap)
+    try:
+        ap.start()
+    except Exception:
+        pass  # already up, or out of range: the next socket use retries
+    del _ACTIVE_AP[:]
+    _ACTIVE_AP.append(ap)  # keep it referenced or the link may drop
+
+
+def list_access_points():
+    import socket
+    out = []
+    try:
+        for ap in socket.access_points():
+            out.append({'id': ap['iapid'], 'name': ap['name']})
+    except Exception:
+        pass
+    return out
+
+
+def ensure_access_point(ask=1):
+    """Use the remembered access point silently; ask once if none is saved
+    (ask=0 at boot: no dialog). Returns the id in use or None."""
+    import socket
+    apid = saved_ap()
+    if apid is not None:
+        try:
+            apply_ap(apid)
+            return apid
+        except Exception:
+            apid = None  # deleted access point: ask again
+    if not ask:
+        return None
+    try:
+        apid = socket.select_access_point()
+    except Exception:
+        return None
+    if apid is None:
+        return None
+    try:
+        apply_ap(apid)
+        save_ap(apid)
+    except Exception:
+        return None
+    return apid
+LOG_DIRS = ['E:\\', 'C:\\Data\\', 'C:\\']
+
+# Processes proc.kill refuses without force: killing these reboots or
+# wedges the phone (several are system-critical). Lower-case, no ".exe".
+CORE_PROCS = ['ekern', 'efile', 'estart', 'domainsrv', 'starter', 'sysap',
+              'ewsrv', 'fbserv', 'c32exe', 'etelserver', 'esock', 'sysstatemgr',
+              'ssmserver', 'apsrv', 'phone', 'avkon', 'akncapserver',
+              'swinstsvrui', 'sisregistryserver', 'installserver', 'iaupdater',
+              'centralrepositorysrv', 'msexe', 'rfs']
+
+# Symbian error codes -> text (e32err.h plus SwiUI::KSWInstErr* from
+# swinstdefs.h).
+ERRORS = {
+    0: 'ok', -1: 'KErrNotFound', -2: 'KErrGeneral', -3: 'KErrCancel',
+    -4: 'KErrNoMemory', -5: 'KErrNotSupported', -6: 'KErrArgument',
+    -9: 'KErrOverflow', -11: 'KErrAlreadyExists', -12: 'KErrPathNotFound',
+    -13: 'KErrDied', -14: 'KErrInUse', -15: 'KErrServerTerminated',
+    -16: 'KErrServerBusy', -18: 'KErrNotReady', -20: 'KErrCorrupt',
+    -21: 'KErrAccessDenied', -26: 'KErrDiskFull', -28: 'KErrBadName',
+    -33: 'KErrTimedOut', -46: 'KErrPermissionDenied',
+    -30471: 'KSWInstErrUserCancel: cancelled',
+    -30472: 'KSWInstErrFileCorrupted: the SIS file is corrupt',
+    -30473: 'KSWInstErrInsufficientMemory: not enough space on the drive',
+    -30474: 'KSWInstErrPackageNotSupported: package not supported (wrong platform?)',
+    -30475: 'KSWInstErrSecurityFailure: certificate/capability refused (Open4All off?)',
+    -30476: 'KSWInstErrMissingDependency: a dependency is not installed',
+    -30477: 'KSWInstErrFileInUse: a file in the package is in use',
+    -30478: 'KSWInstErrGeneralError: installer error',
+    -30479: 'KSWInstErrNoRights: no rights for the operation',
+    -30480: 'KSWInstErrNetworkFailure',
+    -30481: 'KSWInstErrBusy: the installer is busy',
+    -30482: 'KSWInstErrAccessDenied: target location not accessible',
+    -30483: 'KSWInstUpgradeError: invalid upgrade (UID clash?)',
+}
+
+
+def error_text(code):
+    try:
+        code = int(code)
+    except:
+        return str(code)
+    return ERRORS.get(code, 'error %d' % code)
+
+
+def norm_uid(value):
+    """'0xE7A3D601' / 'e7a3d601' / 123 -> 'e7a3d601' (8 lower-case hex digits)."""
+    if type(value) is type(0):
+        if value < 0:
+            raise Unsupported('bad uid %r' % value)
+        text = '%x' % value
+    else:
+        text = str(value or '').strip().lower()
+        if text[:2] == '0x':
+            text = text[2:]
+    if not text or len(text) > 8:
+        raise Unsupported('bad uid %r' % value)
+    for ch in text:
+        if ch not in '0123456789abcdef':
+            raise Unsupported('bad uid %r' % value)
+    return '0' * (8 - len(text)) + text
+
+
+def sis_uid(path):
+    """Package UID of a SIS (Symbian 9) file as 8 hex digits, or None.
+
+    The file starts with UID1 0x10201A7A, UID2, UID3 = package UID, each
+    little-endian; built from the bytes so no long ints appear on Python 2.2.
+    """
+    try:
+        fh = open(path, 'rb')
+        try:
+            head = fh.read(12)
+        finally:
+            fh.close()
+    except:
+        return None
+    if len(head) < 12 or head[:4] != '\x7a\x1a\x20\x10':
+        return None
+    out = ''
+    for i in (11, 10, 9, 8):
+        out = out + '%02x' % ord(head[i])
+    return out
+
+
+def proc_base(fullname):
+    """'SymbioLink_0xe7a3d601[e7a3d601]0001' -> 'symbiolink_0xe7a3d601'."""
+    base = str(fullname)
+    at = base.find('[')
+    if at >= 0:
+        base = base[:at]
+    base = base.lower()
+    if base[-4:] == '.exe':
+        base = base[:-4]
+    return base
+
 
 class Unsupported(Exception):
     """This device cannot do that (yet); the message is shown to the user."""
@@ -34,23 +212,299 @@ def _size_of(path):
         return 0
 
 
+REBOOT_REASON = ('no restart API in the public S60 3rd SDKs (RStarterSession / '
+                 'starterclient.h is not shipped; UserHal::SwitchOff only powers '
+                 'off and Power::PowerDown needs the domain manager)')
+
+
 class Handlers(object):
     def __init__(self, platform, server_version):
         self.platform = platform
         self.server_version = server_version
         self.upload = None   # dict(fh, got, path, want)
         self.foreground = 1  # updated by the app's focus callback
+        self.after_reply = None  # callable the server runs once the reply is out
+        # Uptime when the server started: decides "started_at_boot".
+        self.start_uptime = -1
+        try:
+            self.start_uptime = int(platform.uptime_s())
+        except:
+            self.start_uptime = -1
+
+    def _native_cap(self, func, cap, what):
+        try:
+            return self.platform.native_capability(func, cap, what)
+        except Exception, e:
+            return {'state': 'unsupported', 'detail': str(e)}
+
+    # ------------------------------------------------------------ packages
+    def pkg_install(self, args):
+        path = str(args.get('path') or '')
+        if not path:
+            raise Unsupported('pkg.install needs a path')
+        if not os.path.isfile(path):
+            raise Unsupported('no such file: %s' % path)
+        drive = str(args.get('drive') or 'C').upper()[:1]
+        if drive not in ('C', 'E'):
+            raise Unsupported('drive must be C or E')
+        overwrite = 1
+        if args.has_key('overwrite') and not args.get('overwrite'):
+            overwrite = 0
+        uid = sis_uid(path)
+        if uid is None and args.get('uid'):
+            uid = norm_uid(args.get('uid'))
+        out = {'ok': True, 'path': path, 'drive': drive, 'uid': uid}
+        if uid == SELF_UID:
+            # The running app cannot replace its own package (the installer
+            # fails with KSWInstErrFileInUse, -30477). Answer first; once the
+            # reply is out the server runs `later`: it starts
+            # symbiolink_updater.exe (own package), which waits for the app
+            # and the USB relay to exit, installs and starts the new version.
+            # The server then exits.
+            detail = ('handing over to the updater, reconnect in ~%d s'
+                      % SELF_RESTART_S)
+            out['self'] = True
+            out['detail'] = detail
+            out['message'] = detail
+            out['reconnect_after'] = SELF_RESTART_S
+            platform = self.platform
+
+            def later(platform=platform, path=path, drive=drive, overwrite=overwrite):
+                try:
+                    platform.start_updater(path, drive, SELF_UID)
+                    return {'exit': 1, 'detail': 'updater started'}
+                except Exception, e:
+                    error = 'updater not started (%s): trying in-process install' % str(e)
+                # Old in-process attempt (fails with -30477 on a real phone,
+                # but works when the files are not locked).
+                try:
+                    for name, sid, prio, exit_type, is_self in platform.procs():
+                        if sid == RELAY_SID and exit_type == EXIT_PENDING:
+                            platform.kill_proc(name)
+                except:
+                    pass
+                rc = platform.install(path, drive, overwrite)
+                return {'exit': 0, 'code': rc, 'error': error}
+            self.after_reply = later
+            return out, None
+        rc = self.platform.install(path, drive, overwrite)
+        out['code'] = rc
+        out['result'] = error_text(rc)
+        if rc != 0:
+            out['ok'] = False
+        return out, None
+
+    def pkg_uninstall(self, args):
+        uid = norm_uid(args.get('uid'))
+        if uid == SELF_UID and not args.get('force'):
+            raise Unsupported('refusing to uninstall SymbioLink itself '
+                              '(pass force to do it anyway)')
+        rc = self.platform.uninstall(uid)
+        out = {'ok': rc == 0, 'uid': uid, 'code': rc, 'result': error_text(rc)}
+        return out, None
+
+    # ----------------------------------------------------------------- apps
+    def app_list(self, args):
+        apps = []
+        for uid, caption, exe in self.platform.apps():
+            apps.append({'uid': uid, 'caption': caption, 'exe': exe})
+        return {'ok': True, 'apps': apps}, None
+
+    def _find_app(self, args):
+        if args.get('uid'):
+            return norm_uid(args.get('uid'))
+        name = (args.get('name') or u'').lower()
+        if not name:
+            raise Unsupported('app.start needs uid or name')
+        hits = []
+        for uid, caption, exe in self.platform.apps():
+            if caption.lower() == name:
+                return uid
+            if caption.lower().find(name) >= 0:
+                hits.append(uid)
+        if len(hits) == 1:
+            return hits[0]
+        if not hits:
+            raise Unsupported('no app called %r' % name)
+        raise Unsupported('%r matches %d apps, use the uid' % (name, len(hits)))
+
+    def app_start(self, args):
+        uid = self._find_app(args)
+        rc = self.platform.start_app(uid)
+        return ({'ok': rc == 0, 'uid': uid, 'code': rc,
+                 'result': error_text(rc)}, None)
+
+    # ------------------------------------------------------------ processes
+    def proc_list(self, args):
+        out = []
+        for name, sid, prio, exit_type, is_self in self.platform.procs():
+            out.append({'name': name, 'sid': sid, 'priority': prio,
+                        'exit_type': EXIT_TYPES.get(exit_type, str(exit_type)),
+                        'running': exit_type == EXIT_PENDING,
+                        'self': is_self and True or False})
+        return {'ok': True, 'procs': out}, None
+
+    def proc_kill(self, args):
+        force = args.get('force') and 1 or 0
+        want_uid = None
+        if args.get('uid'):
+            want_uid = norm_uid(args.get('uid'))
+        name = str(args.get('name') or '').lower()
+        if want_uid is None and not name:
+            raise Unsupported('proc.kill needs uid or name')
+        if name[-4:] == '.exe':
+            name = name[:-4]
+        # Also match by app: caption ("Calculator") or the exe file name from
+        # the app list ("Calcsoft", "calcsoft.exe"), case-insensitive.
+        names = {}
+        uids = {}
+        if name:
+            names[name] = 1
+            try:
+                for auid, caption, exe in self.platform.apps():
+                    base = proc_base(str(exe).split('\\')[-1])
+                    if base == name or (u'%s' % caption).lower() == name:
+                        names[base] = 1
+                        uids[auid] = 1
+            except:
+                pass
+        targets = []
+        for full, sid, prio, exit_type, is_self in self.platform.procs():
+            if exit_type != EXIT_PENDING:
+                continue
+            if want_uid is not None:
+                hit = sid == want_uid
+            else:
+                hit = (names.has_key(proc_base(full)) or str(full).lower() == name
+                       or uids.has_key(sid))
+            if not hit:
+                continue
+            if is_self or sid == SELF_UID:
+                raise Unsupported('refusing to kill the SymbioLink server itself')
+            if proc_base(full) in CORE_PROCS and not force:
+                raise Unsupported('%s is a core system process (use force)' % full)
+            targets.append(full)
+        if not targets:
+            raise Unsupported('no running process matches')
+        killed = []
+        for full in targets:
+            rc = self.platform.kill_proc(full)
+            if rc != 0:
+                raise Unsupported('kill %s failed: %s' % (full, error_text(rc)))
+            killed.append(full)
+        return {'ok': True, 'killed': killed}, None
+
+    # ------------------------------------------------------------------ sys
+    def sys_reboot(self, args):
+        raise Unsupported('reboot not available: ' + REBOOT_REASON)
+
+    def bootstart_state(self):
+        if os.path.exists(BOOT_OFF_FLAG):
+            return {'state': 'ok', 'enabled': False,
+                    'detail': 'off (%s exists)' % BOOT_OFF_FLAG}
+        return {'state': 'ok', 'enabled': True,
+                'detail': 'starts at boot (startup list [e7a3d601].rsc); '
+                          'needs install to C:'}
+
+    def sys_bootstart(self, args):
+        if args.has_key('enable'):
+            if args.get('enable'):
+                if os.path.exists(BOOT_OFF_FLAG):
+                    os.remove(BOOT_OFF_FLAG)
+            else:
+                fh = open(BOOT_OFF_FLAG, 'w')
+                fh.write('SymbioLink: delete this file to start at boot again\n')
+                fh.close()
+        st = self.bootstart_state()
+        return {'ok': True, 'enabled': st['enabled'], 'detail': st['detail']}, None
+
+    # ------------------------------------------------------------- Wi-Fi AP
+    def net_ap(self, args):
+        """List access points; with id/name, remember one and use it now."""
+        aps = list_access_points()
+        want = args.get('id')
+        name = args.get('name')
+        if args.get('clear'):
+            if os.path.exists(AP_FILE):
+                os.remove(AP_FILE)
+            return {'ok': True, 'saved': None, 'aps': aps}, None
+        if want is None and name:
+            for ap in aps:
+                if ap['name'].lower() == name.lower():
+                    want = ap['id']
+            if want is None:
+                raise Unsupported('no access point named %r' % name)
+        if want is not None:
+            save_ap(int(want))
+            apply_ap(int(want))
+        return {'ok': True, 'saved': saved_ap(), 'aps': aps}, None
+
+    # ----------------------------------------------------------------- logs
+    def log_read(self, args):
+        path = str(args.get('path') or '')
+        if not path:
+            raise Unsupported('log.read needs a path')
+        try:
+            offset = int(args.get('offset') or 0)
+        except:
+            offset = 0
+        try:
+            limit = int(args.get('max') or LOG_READ_MAX)
+        except:
+            limit = LOG_READ_MAX
+        if limit <= 0 or limit > LOG_READ_MAX:
+            limit = LOG_READ_MAX
+        try:
+            total = os.path.getsize(path)
+        except:
+            raise Unsupported('no such file: %s' % path)
+        if offset < 0:
+            offset = total + offset
+            if offset < 0:
+                offset = 0
+        if offset > total:
+            # the file was truncated or recreated: start over
+            offset = 0
+        data = ''
+        if offset < total:
+            fh = open(path, 'rb')
+            try:
+                fh.seek(offset)
+                data = fh.read(limit)
+            finally:
+                fh.close()
+        return ({'ok': True, 'path': path, 'offset': offset + len(data),
+                 'start': offset, 'size': len(data), 'file_size': total}, data)
+
+    def log_list(self, args):
+        out = []
+        for folder in LOG_DIRS:
+            try:
+                names = os.listdir(folder)
+            except:
+                continue
+            names.sort()
+            for name in names:
+                if name.lower()[-8:] != '_log.txt':
+                    continue
+                full = folder + name
+                out.append({'path': full, 'size': _size_of(full)})
+        return {'ok': True, 'logs': out}, None
 
     # ------------------------------------------------------------------ meta
     def caps(self, args):
         caps = {'screen': self.platform.screen_capability(),
                 'input': self._input_capability(),
-                'apps': {'state': 'blocked',
-                         'detail': 'needs a native helper (RApaLsSession), Phase 4'},
-                'processes': {'state': 'blocked',
-                              'detail': 'needs a native helper (TFindProcess), Phase 4'},
-                'install': {'state': 'blocked',
-                            'detail': 'SIS install API not public, Phase 4'},
+                'apps': self._native_cap('apps', None,
+                                         'RApaLsSession GetAllApps/StartApp'),
+                'processes': self._native_cap('procs', None, 'TFindProcess'),
+                'kill': self._native_cap('kill_proc', 'PowerMgmt',
+                                         'RProcess::Kill (PowerMgmt)'),
+                'install': self._native_cap('install', 'TrustedUI',
+                                            'SwiUI::RSWInstSilentLauncher (TrustedUI)'),
+                'reboot': {'state': 'unsupported', 'detail': REBOOT_REASON},
+                'logs': {'state': 'ok', 'detail': 'log.read / log.list'},
+                'bootstart': self.bootstart_state(),
                 'fs': {'state': 'ok', 'detail': 'os module'},
                 'battery': self.platform.battery_capability()}
         caps.update(self.platform.extra_capabilities())
@@ -77,7 +531,16 @@ class Handlers(object):
                  'device': info, 'caps': caps}, None)
 
     def info(self, args):
-        return self.platform.info(), None
+        out = self.platform.info()
+        up = -1
+        try:
+            up = int(self.platform.uptime_s())
+        except:
+            up = -1
+        out['uptime_s'] = up
+        out['started_at_boot'] = (self.start_uptime >= 0 and
+                                  self.start_uptime < BOOT_WINDOW_S)
+        return out, None
 
     def battery(self, args):
         return self.platform.battery(), None
@@ -261,7 +724,10 @@ class Handlers(object):
     # -------------------------------------------------------------- dispatch
     OPS = ('caps', 'hello', 'info', 'battery', 'fs.list', 'fs.read', 'fs.write',
            'fs.write.end', 'fs.mkdir', 'fs.rm', 'screen.capture', 'screen.frame',
-           'screen.stream', 'input.key', 'input.text')
+           'screen.stream', 'input.key', 'input.text',
+           'pkg.install', 'pkg.uninstall', 'app.list', 'app.start',
+           'proc.list', 'proc.kill', 'sys.reboot', 'sys.bootstart', 'net.ap',
+           'log.read', 'log.list')
 
     def dispatch(self, op, args):
         if op not in self.OPS:

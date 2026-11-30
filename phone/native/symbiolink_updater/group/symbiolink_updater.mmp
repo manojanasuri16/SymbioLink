@@ -1,0 +1,28 @@
+// symbiolink_updater.exe: self-update helper for SymbioLink (see
+// ../src/symbiolink_updater.cpp). No UI. Shipped in its OWN package (UID
+// 0xE7A3D5F9, embedded in SymbioLink.sis) so replacing SymbioLink never has
+// to replace the updater while it runs.
+//
+// Capabilities: TrustedUI for RSWInstSilentLauncher, PowerMgmt for
+// RProcess::Kill of a stuck app/relay, Read/WriteUserData for the log and the
+// SIS file. RApaLsSession::StartApp needs none.
+TARGET          symbiolink_updater.exe
+TARGETTYPE      exe
+UID             0x100039CE 0xE7A3D5F9
+SECUREID        0xE7A3D5F9
+VENDORID        0
+CAPABILITY      TrustedUI PowerMgmt ReadUserData WriteUserData
+EPOCSTACKSIZE   0x5000
+EPOCHEAPSIZE    0x1000 0x100000
+
+SYSTEMINCLUDE   \epoc32\include
+USERINCLUDE     ..\..\common
+// SW Installer Launcher API headers, unpacked by scripts/build_native.sh
+USERINCLUDE     ..\..\_symbiolink\swinst
+
+SOURCEPATH      ..\src
+SOURCE          symbiolink_updater.cpp
+SOURCEPATH      ..\..\common
+SOURCE          swisilent.cpp
+
+LIBRARY         euser.lib efsrv.lib apgrfx.lib apparc.lib ezlib.lib
