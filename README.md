@@ -207,23 +207,27 @@ The wire protocol (SL/1) is documented in
 
 ## What works today
 
+State as of 0.6.2. "Verified" means run on a real phone (N82, FP1, unless noted);
+"implemented" means written and covered by the offline tests only.
+
 | Area | State | Notes |
 |---|---|---|
-| SL/1 protocol (PC + phone + tests) | **working** | 37 offline tests pass (14 PC-side, 23 phone-side) |
-| Device server (PyS60 1.4.5) | **working** | Wi-Fi and USB; one client at a time |
-| `_symbiolink.pyd` (native screen capture, HAL facts, capability list, key injection), UID `0xE7A3D5F7` | **working** | keys and stream verified on the phone |
-| `symbiolink_usb.exe` USB relay (phone side), UID `0xE7A3D5F8` | **working** | CDC-ACM port to the server, PC Suite mode |
-| USB transport (PC side, `--usb`) | **working** | needs the udev rule; ~0.65 s to auto-detect |
-| Wi-Fi TCP transport | **working** | 47020/TCP; the pattern RetroSend uses on this phone |
-| Connect, hello, caps, info, battery | **working** | over Wi-Fi and USB |
-| File push, pull, ls, mkdir, rm | **working** | 100 KB round trip byte-identical; a SIS pushed over the bridge installed |
-| Live screen stream (`screen.stream`) and `symcast` mirror | **working** | ~8.8 fps over USB, ~7.4 fps over Wi-Fi at quality 50 (cap about 10 fps) |
-| Key and text input (`input.key`, `input.text`) | **working** | keyboard and clickable keypad in `symcast`; needs Open4All (see Requirements) |
-| `symcast` screenshot (Ctrl+S), help overlay, reconnect (Ctrl+R) | **working** | |
-| UDP discovery | **implemented** | phone broadcasts, PC reads the source address |
-| `symcast --record` (MJPEG AVI via ffmpeg) | **implemented, not yet run on a phone** | |
-| Touch injection | **blocked** | needs a touchscreen device (S60 5th Edition / Symbian^3) |
-| App list, process list, SIS install from the bridge | **blocked** | needs native helpers (`RApaLsSession`, `TFindProcess`); the install UI is the only route |
+| SL/1 protocol, device server, `symdb`, Wi-Fi and USB | **verified** | one client at a time; 107 PC tests + phone-side tests |
+| Screen mirror, `rgb565z` delta format (default) | **verified** | phone 22-34 ms per frame vs ~110 ms for JPEG; sends nothing while the screen is still; JPEG kept as fallback |
+| Key and text input, files, apps, processes, SIS install, self-update | **verified** | needs Open4All (see Requirements) |
+| Clipboard (`symdb clip`), `symdb shell py`, SMS and contacts list, camera snapshot | **verified** (0.6.0) | |
+| Pairing (`symdb pair`) | **partly verified** | USB pairing verified; code pairing over Wi-Fi not yet |
+| Background server `symbiolinkd.exe` | **partly verified** | most ops verified; hand-over after the app exits not yet |
+| USB relay with stale-data protection (0.6.2) | **implemented** | fixes garbled sessions seen in 0.6.0/0.6.1 |
+| Own Wi-Fi network picker (0.6.2) | **implemented** | the system picker crashed the app in 0.6.0/0.6.1 |
+| Port forwarding, reverse, HTTP proxy through the PC | **implemented** | |
+| Notifications (`symdb notify`), SMS send, backup/restore, audio record, crash log | **implemented** | SMS restore is not possible on PyS60 |
+| `symcast --record out.mp4`, drag and drop | **implemented** | |
+| Bluetooth (`-s bt:MAC`), several phones (`-s`), libusb (`-s usblib`) | **implemented** | Windows/macOS untested |
+| Touch injection | **blocked** | needs a touchscreen device |
+| Reboot | **unsupported** | no public API on S60 3rd Edition |
+
+Open issues are tracked in [docs/CHECKLIST.md](docs/CHECKLIST.md) ("0.6.x open issues").
 
 ## Requirements in detail
 
@@ -556,6 +560,7 @@ item is in [docs/CHECKLIST.md](docs/CHECKLIST.md).
 | 4 | App list/launch/stop, processes, logs, SIS install | implemented in 0.5.0 and verified on the N82 (developer-unlocked); self-update via the updater in 0.5.1 pending test; reboot not available |
 | 5 | Polished `symdb` + `symcast`, reconnection | partly: Ctrl+R reconnect; the rest planned |
 | 6 | Other Symbian devices and OS generations | planned |
+| 0.6 | Delta mirror, pairing, forwarding, Bluetooth, background server, phone data features | implemented; hardware testing in progress |
 
 ## Limitations (read before filing a bug)
 
