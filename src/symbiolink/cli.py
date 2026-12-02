@@ -468,7 +468,15 @@ def cmd_logcat(args):
         offset = 0 if args.from_start else -args.tail
         out = sys.stdout.buffer
         while True:
-            head, blob = dev.log_read(args.path, offset=offset)
+            try:
+                head, blob = dev.log_read(args.path, offset=offset)
+            except RemoteError as err:
+                if is_locked_error(str(err)):
+                    print("symdb: %s is open in a running app, so the phone will not let it be "
+                          "read.\n  Close the app first (symdb shell kill <app>), or use\n"
+                          "  symdb pull --stop <app> %s" % (args.path, args.path), file=sys.stderr)
+                    return 1
+                raise
             if blob:
                 out.write(blob)
                 out.flush()

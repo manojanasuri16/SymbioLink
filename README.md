@@ -366,7 +366,8 @@ On the phone **Options → Bluetooth → On** starts an RFCOMM service named
 SymbioLink (off by default). Pair the phone with the PC in the system
 Bluetooth settings, then `symdb -s bt:<phone MAC> shell info` (Linux/BlueZ).
 `symdb devices --bt` probes the Bluetooth devices BlueZ already knows; there
-is no inquiry scan. Bluetooth needs SymbioLink pairing like Wi-Fi.
+is no inquiry scan (with several paired devices it can take a minute). Bluetooth needs SymbioLink pairing like Wi-Fi.
+It also needs a Python built with Bluetooth sockets: the system Python is fine, but the standalone builds `uv` downloads are not (symdb then says *this Python has no Bluetooth sockets*). Install with `uv tool install symbiolink --python /usr/bin/python3` or use pipx.
 
 ### Several phones
 

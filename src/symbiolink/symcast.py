@@ -114,6 +114,15 @@ def main(argv=None):
     app = QtWidgets.QApplication(sys.argv[:1])
     win = MirrorWindow(host, port, args.scale, args.quality, args.record, args.format)
     win.show()
+    # Ctrl-C / SIGTERM: quit the event loop cleanly (so a recording is finished).
+    # A KeyboardInterrupt raised inside a Qt slot would abort the process instead.
+    import signal
+    from PyQt5 import QtCore
+    signal.signal(signal.SIGINT, lambda *_: app.quit())
+    signal.signal(signal.SIGTERM, lambda *_: app.quit())
+    wake = QtCore.QTimer()          # lets the interpreter run the handler
+    wake.start(250)
+    wake.timeout.connect(lambda: None)
     rc = app.exec_()
     if fake:
         fake.stop()
