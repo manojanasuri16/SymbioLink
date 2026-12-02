@@ -3,6 +3,7 @@ audio, backup, restore and the phone-side Python shell (symdb shell py).
 Registered from cli.build_parser via add_parsers()."""
 
 import json
+import socket
 import os
 import sys
 import time
@@ -308,11 +309,26 @@ def cmd_restore(args):
 
 
 # ---------------------------------------------------------------- py shell
-def py_exec(dev, code, reset=False):
+PY_TIMEOUT = 120.0
+
+
+class PyTimeout(Exception):
+    pass
+
+
+def py_exec(dev, code, reset=False, timeout=None):
     args = {"code": code}
     if reset:
         args["reset"] = True
-    return dev.request_slow("py.exec", 120.0, **args)
+    seconds = PY_TIMEOUT if timeout is None else timeout
+    try:
+        return dev.request_slow("py.exec", seconds, **args)
+    except (socket.timeout, TimeoutError):
+        raise PyTimeout(
+            "the phone did not answer within %g s. The call is probably still running there "
+            "(a blocked socket cannot be interrupted); the link is now out of step, so "
+            "reconnect. The phone is busy until the call returns; if it never does, restart "
+            "SymbioLink on the phone. Use --timeout to wait longer." % seconds)
 
 
 def _show(res):
@@ -334,7 +350,11 @@ def shell_py(args, dev, rest):
     elif getattr(args, "code", None):
         code = args.code
     if code is not None:
-        res = py_exec(dev, code)
+        try:
+            res = py_exec(dev, code, timeout=getattr(args, "py_timeout", None))
+        except PyTimeout as err:
+            print("symdb: " + str(err), file=sys.stderr)
+            return 124
         _show(res)
         return 0 if res.get("ok") else 1
     import codeop
@@ -359,7 +379,11 @@ def shell_py(args, dev, rest):
             continue
         buf = []
         if src.strip():
-            _show(py_exec(dev, src))
+            try:
+                _show(py_exec(dev, src, timeout=getattr(args, "py_timeout", None)))
+            except PyTimeout as err:
+                print("symdb: " + str(err), file=sys.stderr)
+                return 124
 
 
 # --------------------------------------------------------------- clipboard

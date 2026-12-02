@@ -594,13 +594,36 @@ def cmd_push(args):
     return 0
 
 
+def is_locked_error(text):
+    """True for the phone's 'file in use' errors (Errno 13 / KErrInUse -14 / KErrAccessDenied -21)."""
+    low = text.lower()
+    return ("errno 13" in low or "permission denied" in low or "errno -14" in low
+            or "errno -21" in low or "kerrinuse" in low)
+
+
 def cmd_pull(args):
     remote, local = args.remote, args.local
     if os.path.isdir(local):
         local = os.path.join(local, remote.replace("\\", "/").rsplit("/", 1)[-1])
     dev = open_device(args)
     try:
-        blob = dev.read_file(remote)
+        if args.stop:
+            res = dev.kill(uid=norm_uid(args.stop), force=False) if looks_like_uid(args.stop) \
+                else dev.kill(name=args.stop, force=False)
+            for name in res.get("killed", []):
+                print("stopped %s" % name)
+            time.sleep(1.0)
+        try:
+            blob = dev.read_file(remote)
+        except RemoteError as err:
+            if is_locked_error(str(err)):
+                print("symdb: %s is open in a running app, so the phone will not let it be read.\n"
+                      "  Close the app (symdb shell ps / symdb shell kill <app>), or run\n"
+                      "  symdb pull --stop <app> %s\n"
+                      "  which stops the app first. (Copying it on the phone does not help: "
+                      "the lock covers copies too.)" % (remote, remote), file=sys.stderr)
+                return 1
+            raise
     finally:
         dev.close()
     with open(local, "wb") as fh:
@@ -768,6 +791,8 @@ def build_parser():
     p.add_argument("rest", nargs="*", help="arguments of the command")
     p.add_argument("--force", action="store_true",
                    help="kill: allow core system processes")
+    p.add_argument("--timeout", dest="py_timeout", type=float, default=None, metavar="SECONDS",
+                   help="py: give up when the phone does not answer in SECONDS (default 120)")
     p.set_defaults(func=cmd_shell)
 
     p = sub.add_parser("install", help="install a .sis/.sisx silently (needs a developer-unlocked phone)")
@@ -823,6 +848,8 @@ def build_parser():
     p = sub.add_parser("pull", help="copy a file from the phone")
     p.add_argument("remote")
     p.add_argument("local", nargs="?", default=".")
+    p.add_argument("--stop", metavar="APP",
+                   help="stop this app (uid or name) first, for a file it keeps open")
     p.set_defaults(func=cmd_pull)
 
     p = sub.add_parser("screencap", help="save a JPEG screenshot")

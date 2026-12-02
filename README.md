@@ -51,6 +51,8 @@ Linux USB rule ship inside the package.
 | uv project | `uv add symbiolink` | you use SymbioLink from your own Python code (see *Python API*) |
 | Latest from GitHub | `pipx install git+https://github.com/manojanasuri16/SymbioLink.git` | you want `master` before the next release |
 
+`symdb` and `symcast` land in `~/.local/bin` (pipx, uv tool or `pip install --user`); add that folder to `PATH` if the shell says *command not found*. From a clone: `uv tool install --editable .`.
+
 Upgrade with `pipx upgrade symbiolink` (or `pip install -U symbiolink`,
 `uv tool upgrade symbiolink`). Check with `symdb --version`.
 
@@ -126,7 +128,7 @@ against the fake phone; hardware test pending (docs/CHECKLIST.md).
 | *(phone uses the PC's internet)* | `symdb reverse --proxy [8080]` | HTTP/HTTPS proxy for phone apps at `127.0.0.1:8080`; see *Internet through the PC* |
 | `adb disconnect` | `symdb disconnect` | forget the remembered phone |
 | `adb push photo.jpg /sdcard/` | `symdb push photo.jpg 'E:\Images\'` | Symbian paths: `C:` phone memory, `E:` memory card |
-| `adb pull /sdcard/file.txt .` | `symdb pull 'E:\file.txt' .` | |
+| `adb pull /sdcard/file.txt .` | `symdb pull 'E:\file.txt' .` | a file a running app keeps open (such as an app's log) is refused by the phone, even for copies; symdb says so. `symdb pull --stop <app> 'E:\app_log.txt'` stops the app first |
 | `adb shell ls /sdcard` | `symdb shell ls 'E:\'` | |
 | `adb shell mkdir ...` | `symdb shell mkdir 'E:\Others\new'` | |
 | `adb shell rm ...` | `symdb shell rm 'E:\Others\old.txt'` | files or empty folders |
@@ -142,7 +144,7 @@ against the fake phone; hardware test pending (docs/CHECKLIST.md).
 | `adb shell ps` | `symdb shell ps` | SID, priority, state, full process name (`*` = SymbioLink) |
 | `adb shell kill` / `am force-stop` | `symdb shell kill <uid\|name\|exe\|caption> [--force]` | `RProcess::Kill` (name matches the process, the exe file name such as `Calcsoft.exe` or the app caption); refuses SymbioLink itself and core system processes unless `--force`. **Needs a developer-unlocked phone** (PowerMgmt) |
 | `adb logcat` | `symdb logcat [PATH] [-f] [--from-start]`, `symdb logcat --list` | without PATH: every `*_log.txt` on `E:\` and `C:\Data` (including the crash log `E:\symbiolink_crash_log.txt`), lines prefixed with the file name; with PATH tails one file (0.5 s poll) |
-| `adb shell` (python) | `symdb shell py`, `symdb shell py -c CODE` | Python 2.2 REPL running on the phone in a persistent namespace (`:reset` clears it) |
+| `adb shell` (python) | `symdb shell py`, `symdb shell py -c CODE` | Python 2.2 REPL running on the phone in a persistent namespace (`:reset` clears it). `--timeout SECONDS` (default 120) gives up on a call that never returns, such as a blocked socket; the phone stays busy until that call ends |
 | *(notifications)* | `symdb notify [--no-desktop] [--json]` | new SMS and missed calls, printed and shown via `notify-send`; Python: `symbiolink.events.listen()` |
 | `adb shell content query sms` | `symdb sms list [--folder inbox\|sent] [--limit N]`, `symdb sms send NUMBER TEXT --yes` | PyS60 `inbox` / `messaging`; send refuses without `--yes` |
 | *(contacts)* | `symdb contacts list`, `symdb contacts export out.vcf`, `symdb contacts import in.vcf` | vCard via the PyS60 `contacts` module |

@@ -275,8 +275,13 @@ class FakePhone:
 
     def op_fs_read(self, seq, args):
         target = self.local_path(args["path"])
-        with open(target, "rb") as fh:
-            blob = fh.read()
+        try:
+            with open(target, "rb") as fh:
+                blob = fh.read()
+        except OSError as exc:   # like the phone: "[Errno 13] Permission denied: ..."
+            self.send_json(proto.TYPE_ERR, seq, {"error": "[Errno %s] %s: %r" % (
+                exc.errno, exc.strerror, args["path"])})
+            return
         self.send_json(proto.TYPE_RES, seq, {"ok": True, "size": len(blob)})
         for part in proto.chunk(blob):
             self._conn.sendall(proto.pack(proto.TYPE_DATA, seq, part))
@@ -701,6 +706,9 @@ class FakePhone:
         self.send_json(proto.TYPE_RES, seq, {"ok": True, "length": len(self.clipboard)})
 
     def op_py_exec(self, seq, args):
+        if "HANG" in args.get("code", ""):
+            import time
+            time.sleep(3)   # a blocked socket call on the real phone
         import contextlib
         import io
         import traceback

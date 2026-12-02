@@ -297,6 +297,25 @@ class SymdbCli(unittest.TestCase):
         with open(dst, encoding="utf-8") as fh:
             self.assertEqual(fh.read(), "hello from the CLI")
 
+    def test_pull_of_a_locked_file_explains_itself(self):
+        locked = self.phone.local_path("C:\\Data\\locked.txt")
+        os.makedirs(os.path.dirname(locked), exist_ok=True)
+        with open(locked, "w") as fh:
+            fh.write("x")
+        os.chmod(locked, 0)
+        if os.access(locked, os.R_OK):
+            self.skipTest("running as root, chmod 000 does not block reads")
+        code, text = self.run_cli("-s", self.address, "pull", "C:\\Data\\locked.txt", self.out.name)
+        self.assertEqual(code, 1, text)
+        self.assertIn("open in a running app", text)
+        self.assertIn("--stop", text)
+
+    def test_shell_py_timeout(self):
+        code, text = self.run_cli("-s", self.address, "shell", "py", "--timeout", "0.5",
+                                  "-c", "'HANG'")
+        self.assertEqual(code, 124, text)
+        self.assertIn("did not answer within 0.5 s", text)
+
     def test_screencap_writes_a_file(self):
         path = os.path.join(self.out.name, "shot.jpg")
         code, text = self.run_cli("-s", self.address, "screencap", path)
