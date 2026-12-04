@@ -46,7 +46,7 @@ _LIT(KMutexName, "symbiolink_usb_E7A3D5F8");
 _LIT(KCsy, "ECACM");
 _LIT(KLog1, "E:\\symbiolink_usb_log.txt");
 _LIT(KLog2, "C:\\Data\\symbiolink_usb_log.txt");
-_LIT8(KVersion, "symbiolink_usb 0.6.2");
+_LIT8(KVersion, "symbiolink_usb 0.6.6");
 
 static RFs* gFs = NULL;
 static TBuf8<64> gToken;        // hex, from the command line; empty = none
@@ -388,8 +388,18 @@ void CRelay::OnSignals(TInt aErr, TUint aSignals)
             Log(_L8("PC closed the port, closing tcp"));
             CloseSocket();
         }
-        if (iPortOpen && !PcPresent())
-            ResetPort(_L8("PC closed the port"));
+        if (iPortOpen && !PcPresent()) {
+            // Reopen the port instead of only clearing its buffers: on an
+            // N82 the same handle stopped reporting DTR after the first PC
+            // session (0.6.2-0.6.6), so every later session got no answer.
+            Log(_L8("PC closed the port, reopening it"));
+            CloseSocket();
+            CloseSerial();
+            Cancel();
+            After(500000);
+            iLastSignals = 0;
+            return;
+        }
     } else if (iHeld.Length() > 0) {
         FlushHeld();
     }

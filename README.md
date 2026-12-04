@@ -28,7 +28,6 @@ symcast --usb                # mirror and control the phone
 > `SwEvent` (key control) and `CommDD` (USB cable), which a stock phone will
 > not grant, so a stock phone refuses the install. Turn on **Open4All**
 > (RomPatcher+) or use a developer certificate first:
-> [unlock guide](https://manojanasuri16.github.io/RetroArchive/guides/unlock-n79/),
 > [symbian-unlock-guide](https://github.com/manojanasuri16/symbian-unlock-guide).
 
 Built for S60 3rd Edition (Symbian OS 9.1-9.3, FP1 and FP2). *Tested on: Nokia
@@ -72,8 +71,7 @@ uv run symcast --fake        # a simulated phone, no hardware needed
 
 1. **Unlock the phone for development** (Open4All on), see the box above.
 2. **Put the SymbioLink app on the phone.** First install **Python for S60 1.4.5**
-   ([PythonForS60_1_4_5_3rdEd.sis](https://github.com/manojanasuri16/RetroArchive-files/releases/download/pys60-1.4.5-runtime/PythonForS60_1_4_5_3rdEd.sis), details on
-   [RetroArchive](https://manojanasuri16.github.io/RetroArchive/sdks/pys60-runtime/)); `SymbioLink.sis` does not include it (0.6.3+). The
+   ([PythonForS60_1_4_5_3rdEd.sis](https://github.com/manojanasuri16/SymbioLink/raw/main/phone/vendor/PythonForS60_1_4_5_3rdEd.sis)); `SymbioLink.sis` does not include it (0.6.3+). The
    package carries SymbioLink.sis:
    ```sh
    symdb sis-path        # prints where SymbioLink.sis is
@@ -243,7 +241,7 @@ Open issues are tracked in [docs/CHECKLIST.md](docs/CHECKLIST.md) ("0.6.x open i
   [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#platforms)). Verified on firmware
   10.045 (RM-348).
 - **Requirements: Python for S60 1.4.5. Install it first:**
-  [PythonForS60_1_4_5_3rdEd.sis](https://github.com/manojanasuri16/RetroArchive-files/releases/download/pys60-1.4.5-runtime/PythonForS60_1_4_5_3rdEd.sis) (not bundled since 0.6.3; the installer
+  [PythonForS60_1_4_5_3rdEd.sis](https://github.com/manojanasuri16/SymbioLink/raw/main/phone/vendor/PythonForS60_1_4_5_3rdEd.sis) (not bundled since 0.6.3; the installer
   warns if it is missing). The script shell is not needed.
 - Wi-Fi, for the Wi-Fi transport. The phone picks the access point when the
   server binds its socket. The USB transport does not need Wi-Fi.

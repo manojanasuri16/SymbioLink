@@ -171,7 +171,7 @@ UPDATER_UID = "e7a3d5f9"
 UPDATER_TEMP = None
 APP_ONLY_NAME = "SymbioLink-app.sis"
 # SymbioLink.sis no longer embeds the runtime (0.6.3+): users install it first.
-PYS60_URL = "https://manojanasuri16.github.io/RetroArchive/sdks/pys60-runtime/"
+PYS60_URL = "https://github.com/manojanasuri16/SymbioLink/raw/main/phone/vendor/PythonForS60_1_4_5_3rdEd.sis"
 UPDATER_NAME = "SymbioLink-updater.sis"
 # pkg.install results that still leave a usable updater on the phone:
 # 0 ok, KErrAlreadyExists, KSWInstUpgradeError (same or newer already there).

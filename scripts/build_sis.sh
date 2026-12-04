@@ -29,6 +29,14 @@
 # install (https://manojanasuri16.github.io/RetroArchive/sdks/pys60-runtime/).
 set -e
 
+# The PC package and the phone server must carry the same version.
+PCV=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$(dirname "$0")/../src/symbiolink/__init__.py")
+PHV=$(sed -n "s/^VERSION = 'symbiolink \(.*\)'/\1/p" "$(dirname "$0")/../phone/server/linkserver.py")
+if [ "$PCV" != "$PHV" ]; then
+    echo "version mismatch: PC $PCV, phone $PHV (bump both)" >&2
+    exit 1
+fi
+
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 SIBLING=$(cd "$ROOT/.." && pwd)

@@ -31,7 +31,7 @@ try:
 except Exception:
     DEVICE = None
 
-VERSION = 'symbiolink 0.6.3'
+VERSION = 'symbiolink 0.6.6'
 PORT = 47020                 # default; Options > Port can change it
 PORT_FILE = 'C:\\Data\\symbiolink_port.txt'   # also read by symbiolink_usb.exe
 # Self-update (symbiolink_updater.exe, docs/ARCHITECTURE.md): its mark file
@@ -220,7 +220,7 @@ class Bridge(object):
         else:
             label = u'Start at boot (off)'
         try:
-            appuifw.app.menu = [(u'Start USB relay', self.start_usb),
+            appuifw.app.menu = [(u'Start USB relay', lambda: self.start_usb(1)),
                                 (u'Toggle announce', self.toggle_announce),
                                 (label, ((u'On', self.bootstart_on),
                                          (u'Off', self.bootstart_off))),
@@ -441,14 +441,31 @@ class Bridge(object):
             y = y + 14
         c.text((6, h - 8), u'Back = exit   Select = announce', fill=0x606060)
 
-    def start_usb(self):
+    def stop_usb(self):
+        """Kill a relay left over from an earlier run or install. A stale
+        one holds the single-instance mutex, so every new relay exited with
+        'already running' while the old one no longer served the cable."""
+        try:
+            for name, sid, prio, exit_type, is_self in self.platform.procs():
+                if (sid == handlers_mod.RELAY_SID and
+                        exit_type == handlers_mod.EXIT_PENDING):
+                    self.platform.kill_proc(name)
+                    self.log(u'stale usb relay killed: %s' % name)
+        except Exception, e:
+            self.log(u'usb relay cleanup failed: %s' % str(e))
+
+    def start_usb(self, restart=0):
         # symbiolink_usb.exe relays the USB CDC-ACM port to this listener on
         # 127.0.0.1; it is single-instance, so starting it again is harmless.
         # The relay gets the per-install token on its command line and sends
         # it (link.relay) as the first frame of every session, which is how
         # the server knows a connection came over the cable (0.6.0 relays;
         # older ones ignore it and their sessions need pairing like Wi-Fi).
+        # restart=1 (app start, menu) replaces any running relay first.
         try:
+            if restart:
+                self.stop_usb()
+                e32.ao_sleep(1)
             e32.start_exe(u'symbiolink_usb.exe', unicode(self.auth.relay_token or ''))
             self.platform.usb_state = ('ok', 'relay started (symbiolink_usb.exe, '
                                        'log E:\\symbiolink_usb_log.txt)')
@@ -1352,7 +1369,7 @@ class Bridge(object):
             log('access point setup failed: %s' % str(e))
         self.open_listener()
         self.open_announcer()
-        self.start_usb()
+        self.start_usb(1)
         self.open_bt()
         self.timer.after(TICK, self.on_tick)
         self.lock.wait()
