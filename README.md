@@ -221,7 +221,7 @@ written and covered by the offline tests only.
 | USB relay with stale-data protection | **verified** (N79, N82) | reopens the port after every PC session; replaces a stale relay on start |
 | Own Wi-Fi network picker | **verified** (N79, N82) | the system picker crashed the app in 0.6.0/0.6.1; repeated picks no longer do |
 | Start at boot | **verified** (N82) | app, background server and USB relay come up after a restart |
-| Port forwarding, reverse, HTTP proxy through the PC | **not working yet** | channels open on the phone (N79, N82) but replies never come back; being fixed |
+| Port forwarding, reverse, HTTP proxy through the PC | **verified** (N79, N82) | `symdb forward`, `reverse`, `reverse --proxy` (HTTP and HTTPS); the PC's firewall must allow the phone to reach a forwarded PC port |
 | Backup and restore (`symdb backup`, `symdb restore`), audio record | **verified** (N79, N82) | SMS restore is not possible on PyS60 |
 | Notifications (`symdb notify`), SMS send, crash log | **implemented** | |
 | `symcast --record out.mp4` | **verified** (N82) | writes H.264; a still screen records one frame (the delta format sends nothing then) |

@@ -18,7 +18,9 @@
 # phone (reverse). Sockets are never close()d (that would stop the shared
 # socket server and Wi-Fi): shutdown(2) and drop, as for the client.
 
+import e32
 import socket
+import time
 import types
 
 import proto
@@ -30,6 +32,7 @@ MAX_CHANNELS = 4             # ~16 socket server message slots in all
 MAX_LISTENERS = 2
 REVERSE_BASE = 0x8000
 REVERSE_LAST = 0xFFFF
+ZOMBIE_SECONDS = 0.5
 LINK_BUSY = 8                # blocks queued to the PC: stop reading channels
 
 
@@ -57,6 +60,9 @@ class Tunnels(object):
         self.next_rev = REVERSE_BASE
         self.gen = 0
         self.opened = 0
+        self.zombies = []        # closed sockets kept a few seconds so their last bytes drain
+        self.zombie_timer = e32.Ao_timer()
+        self.reap_armed = 0
 
     def log(self, msg):
         try:
@@ -262,7 +268,13 @@ class Tunnels(object):
             self.arm_recv(ch)
             return
         if not frame.payload:
-            self.close(ch, 0)    # the PC closed it
+            # The PC closed it. Bytes still queued for the phone's socket
+            # must be written first (a reply sent as several frames followed
+            # by the close lost its tail when this closed at once).
+            if ch['wq'] or ch['sending']:
+                ch['pc_closed'] = 1
+            else:
+                self.close(ch, 0)
             return
         ch['wq'].append(frame.payload)
         self.pump(ch)
@@ -315,6 +327,10 @@ class Tunnels(object):
         ch['sending'] = 1
         cid = ch['id']
         gen = ch['gen']
+        if len(ch['wq']) > 1:
+            # one send for everything queued: back-to-back async sends on the
+            # same socket lost the later chunks (a reply's body after its headers)
+            ch['wq'] = [''.join(ch['wq'])]
         try:
             res = raw(ch['sock']).send(ch['wq'][0], 0,
                                        lambda r, c=cid, g=gen, s=self: s.on_sent(r, c, g))
@@ -354,6 +370,9 @@ class Tunnels(object):
         if ch['to_ack'] >= ACK_EVERY or not ch['wq']:
             self.bridge.send_raw(proto.pack(proto.TYPE_ACK, ch['id'], str(ch['to_ack'])))
             ch['to_ack'] = 0
+        if not ch['wq'] and ch.get('pc_closed'):
+            self.close(ch, 0)    # everything written: now honour the PC's close
+            return
         self.pump(ch)
 
     # ------------------------------------------------------------- close
@@ -365,13 +384,39 @@ class Tunnels(object):
         ch['gen'] = -1
         if notify and self.bridge.conn is not None:
             self.bridge.send_raw(proto.pack(proto.TYPE_CHAN, cid, ''))
-        try:
-            ch['sock'].shutdown(2)
-        except Exception:
-            pass
+        # No shutdown(): on Symbian shutdown(2) (the only option PyS60 has) is
+        # an immediate abort that dropped the bytes still on their way to the
+        # local peer (a reply's body after its headers). Releasing the socket
+        # closes it gracefully, after the queued data.
+        # Kept alive for a moment, then shut down from a timer (never inside
+        # their own callback): the data still on its way is delivered first.
+        self.zombies.append((time.time(), ch['sock'], ch.get('wrapper')))
+        if not self.reap_armed:
+            self.reap_armed = 1
+            self.zombie_timer.after(ZOMBIE_SECONDS, self.reap)
         ch['sock'] = None
         ch['wrapper'] = None
         self.log(u'chan %d closed (%s, rx %d tx %d)' % (cid, ch['target'], ch['rx'], ch['tx']))
+
+    def reap(self):
+        # Free the socket server slots (there are only ~16): a closed socket
+        # is shut down once it has been kept ZOMBIE_SECONDS, long enough for
+        # the bytes on their way to be delivered, so the abort loses none.
+        self.reap_armed = 0
+        now = time.time()
+        keep = []
+        for entry in self.zombies:
+            if now - entry[0] >= ZOMBIE_SECONDS:
+                try:
+                    entry[1].shutdown(2)
+                except Exception:
+                    pass
+            else:
+                keep.append(entry)
+        self.zombies = keep
+        if keep:
+            self.reap_armed = 1
+            self.zombie_timer.after(ZOMBIE_SECONDS, self.reap)
 
     def reset(self):
         """The PC went away: close every channel, stop answering reverse ports
