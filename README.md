@@ -510,17 +510,11 @@ item is in [docs/CHECKLIST.md](docs/CHECKLIST.md).
 ## Related projects
 
 - [symbian-s60v3-toolchain](https://github.com/manojanasuri16/symbian-s60v3-toolchain) - the toolchain used to build this.
-- [RetroSend](https://github.com/manojanasuri16/RetroSend),
-  [RetroTele](https://github.com/manojanasuri16/RetroTele) - sibling S60 apps whose
-  socket, packaging and native-helper patterns this project reuses.
-- RetroCamKey - the key-injection pattern (`SimulateRawEvent`) this project follows.
-- [localsend-py22](https://github.com/manojanasuri16/localsend-py22) - the
-  PyS60 network notes that shaped the server.
 
 ## Development
 
 Building the phone package, tests and releasing: see
-[docs/DEVELOPMENT.md](https://github.com/manojanasuri16/SymbioLink/blob/master/docs/DEVELOPMENT.md).
+[docs/DEVELOPMENT.md](https://github.com/manojanasuri16/SymbioLink/blob/main/docs/DEVELOPMENT.md).
 
 ## Licence
 
