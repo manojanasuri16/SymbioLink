@@ -161,7 +161,7 @@ fi
     --appname=SymbioLink \
     --version="$VERSION" \
     --caption=SymbioLink \
-    --shortcaption=SymLink \
+    --shortcaption=SymbioLink \
     --vendor=SymbioLink \
     --caps=NetworkServices+LocalServices+ReadUserData+WriteUserData+UserEnvironment+SwEvent+TrustedUI+PowerMgmt \
     --heapsize=4k,8M \
