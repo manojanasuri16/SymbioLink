@@ -78,11 +78,7 @@ uv run symcast --fake        # a simulated phone, no hardware needed
    ```
    Copy it to the memory card (mass storage mode or a card reader) or send it
    over Bluetooth, and open it in **Files** on the phone. Pick the **same drive**
-   as Python for S60 for SymbioLink. **Upgrading from 0.6.2 or older**, which
-   embedded Python: if the install or `symdb install` fails with -30478
-   ("Update error"), uninstall SymbioLink once on the phone (keep Python for
-   S60), then install the new SymbioLink.sis. Later
-   updates can go over the link itself:
+   as Python for S60. Later updates can go over the link itself:
    `symdb install-app`, then open **Files > Phone memory > SymbioLink.sis**.
 3. **USB cable only, once per PC (Linux):**
    ```sh
