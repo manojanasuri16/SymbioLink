@@ -206,19 +206,21 @@ The wire protocol (SL/1) is documented in
 
 ## What works today
 
-State as of 0.6.2. "Verified" means run on a real phone (N82, FP1, unless noted);
-"implemented" means written and covered by the offline tests only.
+State as of 0.6.6. "Verified" means run on a real phone: Nokia N79 (FP2) and
+Nokia N82 (FP1), both over Wi-Fi and over the USB cable; "implemented" means
+written and covered by the offline tests only.
 
 | Area | State | Notes |
 |---|---|---|
-| SL/1 protocol, device server, `symdb`, Wi-Fi and USB | **verified** | one client at a time; 107 PC tests + phone-side tests |
+| SL/1 protocol, device server, `symdb`, Wi-Fi and USB | **verified** (N79, N82) | one client at a time; 107 PC tests + phone-side tests |
 | Screen mirror, `rgb565z` delta format (default) | **verified** | phone 22-34 ms per frame vs ~110 ms for JPEG; sends nothing while the screen is still; JPEG kept as fallback |
 | Key and text input, files, apps, processes, SIS install, self-update | **verified** | needs Open4All (see Requirements) |
 | Clipboard (`symdb clip`), `symdb shell py`, SMS and contacts list, camera snapshot | **verified** (0.6.0) | |
-| Pairing (`symdb pair`) | **partly verified** | USB pairing verified; code pairing over Wi-Fi not yet |
+| Pairing (`symdb pair`) | **verified** | trusted automatically over USB; 6-digit code pairing over Wi-Fi |
 | Background server `symbiolinkd.exe` | **partly verified** | most ops verified; hand-over after the app exits not yet |
-| USB relay with stale-data protection (0.6.2) | **implemented** | fixes garbled sessions seen in 0.6.0/0.6.1 |
-| Own Wi-Fi network picker (0.6.2) | **implemented** | the system picker crashed the app in 0.6.0/0.6.1 |
+| USB relay with stale-data protection | **verified** (N79, N82) | reopens the port after every PC session; replaces a stale relay on start |
+| Own Wi-Fi network picker | **verified** (N79, N82) | the system picker crashed the app in 0.6.0/0.6.1; repeated picks no longer do |
+| Start at boot | **verified** (N82) | app, background server and USB relay come up after a restart |
 | Port forwarding, reverse, HTTP proxy through the PC | **implemented** | |
 | Notifications (`symdb notify`), SMS send, backup/restore, audio record, crash log | **implemented** | SMS restore is not possible on PyS60 |
 | `symcast --record out.mp4`, drag and drop | **implemented** | |
