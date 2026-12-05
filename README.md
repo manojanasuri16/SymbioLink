@@ -33,7 +33,7 @@ symcast --usb                # mirror and control the phone
 Built for S60 3rd Edition (Symbian OS 9.1-9.3, FP1 and FP2). *Tested on: Nokia
 N79 (FP2) and Nokia N82 (FP1), over Wi-Fi and USB.*
 
-<video src="https://github.com/manojanasuri16/SymbioLink/raw/main/docs/media/symbiolink.mp4" controls muted width="100%"></video>
+https://github.com/user-attachments/assets/956416e3-7879-47f7-ae00-425001a7fe6c
 
 *50-second demo. Video not showing (PyPI, mobile)? [Watch it here](https://github.com/manojanasuri16/SymbioLink/blob/main/docs/media/symbiolink.mp4).*
 
