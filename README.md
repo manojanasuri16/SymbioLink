@@ -34,7 +34,7 @@ Built for S60 3rd Edition (Symbian OS 9.1-9.3, FP1 and FP2). *Tested on: Nokia
 N79 (FP2) and Nokia N82 (FP1), over Wi-Fi and USB.*
 
 <p align="center">
-  <a href="https://github.com/manojanasuri16/SymbioLink/blob/main/docs/media/symbiolink.mp4">
+  <a href="https://manojanasuri16.github.io/SymbioLink/demo.html">
     <img src="https://github.com/manojanasuri16/SymbioLink/raw/main/docs/media/demo-play.jpg" width="720" alt="Watch the 50-second demo video">
   </a>
 </p>
