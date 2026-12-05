@@ -15,4 +15,6 @@ def _find(path, pattern):
 def test_phone_and_pc_versions_match():
     pc = _find("src/symbiolink/__init__.py", r'^__version__ = "([^"]+)"')
     phone = _find("phone/server/linkserver.py", r"^VERSION = 'symbiolink ([^']+)'")
+    # a .postN release only changes the PC package (README, docs), not the phone
+    pc = re.sub(r"\.post\d+$", "", pc)
     assert pc == phone, "PC %s != phone %s: bump both" % (pc, phone)
