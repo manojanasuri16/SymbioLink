@@ -1,0 +1,56 @@
+{
+  "name": "808",
+  "model": "Nokia 808 PureView",
+  "platform": "s60v3",
+  "os": "Symbian Belle (Symbian OS 10.1, Symbian^3 family)",
+  "screen": {
+    "width": 360,
+    "height": 640,
+    "touch": true,
+    "orientation": "portrait, rotates to 640x360"
+  },
+  "input": {
+    "kind": "touch",
+    "keys": {
+      "F3": "EKeyYes",
+      "F4": "EKeyNo",
+      "F5": "EKeyApplication0",
+      "PageUp": "EKeyIncVolume",
+      "PageDown": "EKeyDecVolume",
+      "F6": "EKeyApplication1A"
+    },
+    "pointer": "mouse: press/move/release -> EButton1Down/EPointerMove/EButton1Up"
+  },
+  "capabilities": {
+    "screen_capture": {
+      "state": "expected",
+      "api": "CWsScreenDevice::CopyScreenToBitmap",
+      "capability_required": null,
+      "note": "no capability check in the NGA window server (scrdev.cpp); content of composited surfaces (video, camera viewfinder) may be missing; unverified on the device"
+    },
+    "key_injection": {
+      "state": "expected",
+      "api": "RWsSession::SimulateRawEvent",
+      "capability_required": "SwEvent",
+      "note": "S60 standard scan codes; not measured on an 808"
+    },
+    "touch_injection": {
+      "state": "expected",
+      "api": "RWsSession::SimulateRawEvent",
+      "capability_required": "SwEvent",
+      "note": "coordinates mapped back through the screen rotation (wserv TranslateCoordsOnRotation); event zero-filled for the Symbian^3 pointer-number byte"
+    },
+    "usb": {
+      "state": "unverified",
+      "note": "PC Suite (Nokia Suite) mode USB id 0421:05D1 per Nokia driver listings; MTP mode 0421:05D3 has no serial port. The udev rule binds cdc_acm for any 0421 product"
+    },
+    "python": {
+      "state": "unverified",
+      "note": "the app needs Python for S60 1.4.5; whether it runs on Belle is not known (PyS60 2.0 is the usual runtime there)"
+    }
+  },
+  "notes": [
+    "Keys: Call, Menu, End/Power under the screen; Volume/Zoom, Lock slider, Camera on the side (user guide). Lock slider not injectable.",
+    "Firmware product code RM-807"
+  ]
+}

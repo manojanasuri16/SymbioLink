@@ -28,6 +28,11 @@ public:
     // key injection (needs SwEvent): action 0 = down+up, 1 = down, 2 = up
     TInt InjectKey(TInt aScan, TInt aAction);
     TInt SendChar(TUint aCode);
+    // touch (0.7.0): screen (frame) coordinates, action 0 down, 1 move,
+    // 2 up; mapped through the rotation like _symbiolink.inject_pointer
+    TInt InjectPointer(TInt aX, TInt aY, TInt aAction);
+    // rotation of the current screen mode, 0-3 (x 90 degrees)
+    TInt Rotation() const;
 
     // rgb565z: appends the payloads of one update to aOut (none when the
     // screen did not change). aFull forces a keyframe.

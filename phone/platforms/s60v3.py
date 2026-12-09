@@ -23,6 +23,9 @@ MODEL_BY_RM = {
     'RM-320': 'Nokia N95 8GB', 'RM-346': 'Nokia E71', 'RM-235': 'Nokia N78',
     'RM-333': 'Nokia N85', 'RM-247': 'Nokia N96', 'RM-133': 'Nokia N73',
     'RM-244': 'Nokia E51', 'RM-243': 'Nokia 6120 classic',
+    # Symbian Belle (0.7.0): same native API family, touch screen. Runs this
+    # adapter; only the screen/touch facts differ and come from the pyd.
+    'RM-807': 'Nokia 808 PureView',
 }
 
 
@@ -91,7 +94,8 @@ class S60v3Platform(object):
             # can block the app (0.1.7/0.2.0 hello hang), so it is not called.
             'screen': {'width': int(facts.get('display_w') or 0),
                        'height': int(facts.get('display_h') or 0),
-                       'touch': False},
+                       'rotation': int(facts.get('rotation') or 0) * 90,
+                       'touch': not not facts.get('touch')},
             'memory': {'ram_free': self._int(self._sysinfo('free_ram')),
                        'ram_total': self._int(self._sysinfo('total_ram'))},
             'native': {'loaded': self.native is not None,
@@ -252,6 +256,37 @@ class S60v3Platform(object):
         rc = self.native.inject_key(scan, action)
         if rc != 0:
             raise Unsupported('inject_key failed rc=%d' % rc)
+
+    def screen_geometry(self):
+        """(w, h, rotation 0-3, touch 0/1) from the native module, or None."""
+        try:
+            res = self.native.screen_geometry()
+        except:
+            return None
+        if type(res) is type(0):
+            return None
+        return res
+
+    def touch_capability(self):
+        geo = self.screen_geometry()
+        if geo is None:
+            return {'state': 'unsupported',
+                    'detail': '_symbiolink.pyd missing or too old (no screen_geometry)'}
+        if not geo[3]:
+            return {'state': 'unsupported', 'detail': 'no touch screen (HAL EPen = 0)'}
+        if 'SwEvent' not in self.native_caps():
+            return {'state': 'blocked',
+                    'detail': 'process lacks SwEvent (reinstall the SIS on an '
+                              'Open4All phone)'}
+        return {'state': 'ok', 'detail': 'SimulateRawEvent pointer events via _symbiolink.pyd'}
+
+    def inject_pointer(self, x, y, action):
+        """action 0 down, 1 move, 2 up; x, y in screen (frame) pixels."""
+        f = self._need('inject_pointer', 'SwEvent')
+        self.keep_awake()
+        rc = f(int(x), int(y), int(action))
+        if rc != 0:
+            raise Unsupported('inject_pointer failed rc=%d' % rc)
 
     def send_char(self, code):
         if self.native is None:

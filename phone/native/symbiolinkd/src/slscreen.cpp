@@ -74,6 +74,39 @@ TInt CSlScreen::InjectKey(TInt aScan, TInt aAction)
     return KErrNone;
 }
 
+TInt CSlScreen::Rotation() const
+{
+    TPixelsAndRotation pr;
+    iScreen->GetScreenModeSizeAndRotation(iScreen->CurrentScreenMode(), pr);
+    return (TInt)pr.iRotation;
+}
+
+// Same mapping as DoInjectPointer in _symbiolink.cpp (see the comment there:
+// wserv rotates raw pointer events from digitiser space, so map back).
+TInt CSlScreen::InjectPointer(TInt aX, TInt aY, TInt aAction)
+{
+    TSize size = iScreen->SizeInPixels();
+    if (aX < 0 || aY < 0 || aX >= size.iWidth || aY >= size.iHeight || aAction < 0 || aAction > 2)
+        return KErrArgument;
+    User::ResetInactivityTime();
+    TInt sw = size.iWidth - 1, sh = size.iHeight - 1;
+    TInt px = aX, py = aY;
+    switch (Rotation()) {
+    case 1: px = sh - aY; py = aX; break;
+    case 2: px = sw - aX; py = sh - aY; break;
+    case 3: px = aY; py = sw - aX; break;
+    default: break;
+    }
+    TRawEvent::TType type = aAction == 0 ? TRawEvent::EButton1Down
+                          : aAction == 1 ? TRawEvent::EPointerMove : TRawEvent::EButton1Up;
+    TRawEvent ev;
+    Mem::FillZ(&ev, sizeof(ev));     // pointer number byte on Symbian^3
+    ev.Set(type, px, py);
+    iWs.SimulateRawEvent(ev);
+    iWs.Flush();
+    return KErrNone;
+}
+
 TInt CSlScreen::SendChar(TUint aCode)
 {
     User::ResetInactivityTime();

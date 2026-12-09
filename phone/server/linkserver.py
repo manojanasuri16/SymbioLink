@@ -24,6 +24,7 @@ from handlers import Handlers, Unsupported
 import handlers as handlers_mod
 import auth as auth_mod
 import tunnel as tunnel_mod
+import ui as ui_mod
 
 try:
     import n79
@@ -31,7 +32,19 @@ try:
 except Exception:
     DEVICE = None
 
-VERSION = 'symbiolink 0.6.6'
+
+def pick_device(platform):
+    """The device profile for this phone (0.7.0): the 808 profile when the
+    model says so, else the N79 reference profile (S60 3rd Edition keypad)."""
+    try:
+        import n808
+        if n808.matches(platform.info().get('model')):
+            return n808.DEVICE
+    except Exception:
+        pass
+    return DEVICE
+
+VERSION = 'symbiolink 0.7.2'
 PORT = 47020                 # default; Options > Port can change it
 PORT_FILE = 'C:\\Data\\symbiolink_port.txt'   # also read by symbiolink_usb.exe
 # Self-update (symbiolink_updater.exe, docs/ARCHITECTURE.md): its mark file
@@ -136,6 +149,7 @@ class Bridge(object):
         self.last_op = u'-'
         self.status = u'starting'
         self.platform = s60v3.S60v3Platform(log=self.log, device=DEVICE)
+        self.platform.device = pick_device(self.platform)
         self.model = u'Symbian'
         self.handlers = Handlers(self.platform, VERSION)
         # Unsolicited event frames (features.py events.subscribe).
@@ -167,6 +181,8 @@ class Bridge(object):
         self.bt_accept_pending = 0
         self.bt_state = ('unverified', 'not started')
         self.handlers.link_caps = self.link_caps
+        self.ui = ui_mod.Ui(self)       # 0.7.1 screen: tabs, sheet, touch
+        self.buf = None                 # off-screen image (no flicker)
 
     # ------------------------------------------------------------------- ui
     def dbg(self, msg):
@@ -194,21 +210,103 @@ class Bridge(object):
             pass
 
     def setup_ui(self):
-        self.canvas = appuifw.Canvas(redraw_callback=self.redraw)
+        # event_callback brings pointer events on runtimes that have them
+        # (PyS60 2.x); PyS60 1.4.5 only sends key events through it, which
+        # on_event ignores (keys go through bind below).
+        try:
+            self.canvas = appuifw.Canvas(redraw_callback=self.redraw,
+                                         event_callback=self.on_event)
+        except Exception:
+            self.canvas = appuifw.Canvas(redraw_callback=self.redraw)
         appuifw.app.body = self.canvas
         appuifw.app.title = u'SymbioLink'
-        appuifw.app.exit_key_handler = self.on_exit
+        appuifw.app.exit_key_handler = self.on_back
         # Track foreground: the End (red) key closes the foreground app on the
         # N79, so input.key 'end' must first move us to the background.
         try:
             appuifw.app.focus = self.on_focus
         except:
             pass
-        try:
-            self.canvas.bind(key_codes.EKeySelect, self.toggle_announce)
-        except:
-            pass
+        # left/right = tab, up/down = focus, select = activate (on the Status
+        # tab the Wi-Fi chip has the focus, so Select still toggles announce)
+        for code, name in ((key_codes.EKeyLeftArrow, 'left'),
+                           (key_codes.EKeyRightArrow, 'right'),
+                           (key_codes.EKeyUpArrow, 'up'),
+                           (key_codes.EKeyDownArrow, 'down'),
+                           (key_codes.EKeySelect, 'select')):
+            try:
+                self.canvas.bind(code, lambda n=name, s=self: s.ui_key(n))
+            except:
+                pass
         self.set_menu()
+
+    def version_text(self):
+        return VERSION.split(' ')[1]
+
+    def ui_key(self, name):
+        try:
+            if self.ui.key(name):
+                self.redraw()
+        except Exception:
+            self.log(u'ui key failed: %s' % trace_text())
+
+    def on_event(self, ev):
+        """Canvas event_callback: pointer events only (PyS60 2.x)."""
+        try:
+            t = ev.get('type')
+            kind = None
+            if t == getattr(key_codes, 'EButton1Down', -1001):
+                kind = 'down'
+            elif t == getattr(key_codes, 'EDrag', -1002):
+                kind = 'drag'
+            elif t == getattr(key_codes, 'EButton1Up', -1003):
+                kind = 'up'
+            if kind is None or not ev.has_key('pos'):
+                return
+            x, y = ev['pos']
+            if self.ui.pointer(kind, x, y):
+                self.redraw()
+        except Exception:
+            self.log(u'ui touch failed: %s' % trace_text())
+
+    def on_back(self):
+        """Back / Exit softkey: leave a page first, else exit."""
+        try:
+            if self.ui.back():
+                self.redraw()
+                return
+        except Exception:
+            pass
+        self.on_exit()
+
+    def cancel_pairing(self):
+        if self.auth.pairing is not None:
+            self.auth.pairing = None
+            self.log(u'pairing cancelled on the phone')
+        self.on_pair_code(None)
+
+    def forget_one(self, pc_id):
+        name = pc_id
+        try:
+            name = self.auth.keys[pc_id][1].decode('utf-8', 'replace')
+        except Exception:
+            pass
+        try:
+            if not appuifw.query(u'Forget %s?' % name, 'query'):
+                return
+        except Exception:
+            pass
+        try:
+            self.auth.forget(pc_id)
+        except Exception, e:
+            appuifw.note(u'Forget failed: %s' % str(e), 'error')
+            return
+        self.log(u'forgot paired PC %s' % name)
+        if (self.sess is not None and not self.sess['trusted'] and self.conn is not None
+                and self.sess.get('pc_id') == pc_id):
+            self.drop_client()
+        self.set_menu()
+        self.redraw()
 
     def set_menu(self):
         try:
@@ -404,42 +502,28 @@ class Bridge(object):
         if c is None:
             return
         w, h = c.size
-        c.clear(0x101820)
-        y = 18
-        c.text((6, y), u'SymbioLink ' + VERSION.split(' ')[1], fill=0xFFFFFF)
-        y = y + 20
-        state = u'client: waiting'
-        if self.conn is not None:
-            state = u'client: connected'
-        c.text((6, y), u'port %d  %s' % (self.port, state), fill=0x8FD3FF)
-        y = y + 16
-        c.text((6, y), u'announce: %s  rx %d tx %d' %
-               (self.announce_on and u'on' or u'off', self.rx, self.tx), fill=0x8FD3FF)
-        y = y + 16
-        c.text((6, y), u'last: ' + self.last_op, fill=0xC0C0C0)
-        y = y + 16
-        # CRC self-test: 4f11dbf1 is what the PC computes for the same bytes,
-        # so these two halves must print exactly that.
-        _hi, _lo = proto.crc32_pair('{"op":"hello"}')
-        c.text((6, y), u'crc selftest %04x%04x' % (_hi, _lo), fill=0x808080)
-        y = y + 20
-        if self.pair_code:
-            c.text((6, y), u'Pairing code (type it on the PC):', fill=0xFFFFFF)
-            y = y + 34
+        # Draw off-screen and blit (no flicker); straight on the canvas if
+        # the image cannot be made.
+        target = c
+        try:
+            import graphics
+            if self.buf is None or self.buf.size != (w, h):
+                self.buf = graphics.Image.new((w, h))
+            target = self.buf
+        except Exception:
+            self.buf = None
+            target = c
+        try:
+            self.ui.draw(target, w, h)
+        except Exception:
+            self.log(u'redraw failed: %s' % trace_text())
+            if target is not c:
+                return
+        if target is not c:
             try:
-                c.text((20, y), self.pair_code, fill=0x60FF60, font=(u'normal', 30))
-            except:
-                c.text((20, y), self.pair_code, fill=0x60FF60)
-            y = y + 20
-        elif self.status:
-            c.text((6, y), self.status, fill=0xFFD060)
-            y = y + 16
-        for line in self.lines:
-            if y > h - 10:
-                break
-            c.text((6, y), line, fill=0xA0A0A0)
-            y = y + 14
-        c.text((6, h - 8), u'Back = exit   Select = announce', fill=0x606060)
+                c.blit(target)
+            except Exception:
+                self.buf = None
 
     def stop_usb(self):
         """Kill a relay left over from an earlier run or install. A stale
@@ -1019,8 +1103,10 @@ class Bridge(object):
             return
         if self.auth_op(sess, frame.seq, op, args, self.send_json):
             self.last_op = u'%s' % op
+            self.ui.note_op(op, {})
             return
         self.last_op = u'%s' % op
+        self.ui.note_op(op, args)
         if op in tunnel_mod.Tunnels.OPS:
             self.tunnels.request(frame.seq, op, args)
             return
@@ -1245,6 +1331,7 @@ class Bridge(object):
         if self.ticks % ANNOUNCE_EVERY == 0:
             self.announce()
         if self.ticks % 6 == 0:
+            self.ui.sample()
             self.redraw()
 
     # ----------------------------------------------------------------- exit

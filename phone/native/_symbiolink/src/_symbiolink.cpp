@@ -19,6 +19,10 @@
  *                           run on this phone).
  *   send_char(code)      -> 0 or error: RWsSession::SimulateKeyEvent with
  *                           iCode = code (for typing text into editors).
+ *   inject_pointer(x, y, action) -> 0 or error (0.7.0): a touch event at
+ *                           screen (frame) coordinates, action 0 down, 1 move,
+ *                           2 up; mapped back through the screen rotation.
+ *   screen_geometry()    -> (w, h, rotation 0-3, touch 0/1) or error.
  *
  * adb-style package/app/process control (0.5.0). UIDs and SIDs cross the
  * boundary as 8-digit hex strings ("e7a3d601"): values above 0x7fffffff would
@@ -169,6 +173,58 @@ static TInt DoInjectKey(TInt aScan, TInt aAction)
         ev.Set(TRawEvent::EKeyUp, aScan);
         gWs.SimulateRawEvent(ev);
     }
+    gWs.Flush();
+    return KErrNone;
+}
+
+/* Touch (0.7.0). Current screen size (in the current rotation) and the
+ * rotation of the current screen mode, as the window server sees them
+ * (CScreen::Orientation() = the mode's iRotation, which is what
+ * GetScreenModeSizeAndRotation reports). */
+static TInt ScreenGeometry(TSize& aSize, TInt& aRot)
+{
+    TInt e = OpenScreen();
+    if (e != KErrNone) return e;
+    aSize = gScreen->SizeInPixels();
+    TPixelsAndRotation pr;
+    gScreen->GetScreenModeSizeAndRotation(gScreen->CurrentScreenMode(), pr);
+    aRot = (TInt)pr.iRotation;       // CFbsBitGc::TGraphicsOrientation 0..3
+    return KErrNone;
+}
+
+/* Pointer injection. On hardware the window server rotates every raw pointer
+ * event (also SimulateRawEvent ones) from digitiser space into the current
+ * rotation: TWsPointer::PreProcessDriverEvent -> TranslateCoordsOnRotation in
+ * the NGA wserv (Symbian^3/Belle, windowing/windowserver/nga/SERVER/
+ * POINTER.CPP). Its forward map, with S = SizeInPixels()-(1,1):
+ *   90:  L = (p.y, S.h - p.x)   180: L = S - p   270: L = (S.w - p.y, p.x)
+ * so a point in screen (= captured frame) coordinates is mapped back here.
+ * aAction: 0 down, 1 move, 2 up. The event is zero-filled first: Symbian^3
+ * reuses the old spare byte as the pointer number, and TRawEvent::Set leaves
+ * it alone (a stale value makes wserv drop the event on multi-touch phones). */
+static TInt DoInjectPointer(TInt aX, TInt aY, TInt aAction)
+{
+    TSize size;
+    TInt rot = 0;
+    TInt e = ScreenGeometry(size, rot);
+    if (e != KErrNone) return e;
+    if (aX < 0 || aY < 0 || aX >= size.iWidth || aY >= size.iHeight)
+        return KErrArgument;
+    TInt sw = size.iWidth - 1, sh = size.iHeight - 1;
+    TInt px = aX, py = aY;
+    switch (rot) {
+    case 1: px = sh - aY; py = aX; break;            // EGraphicsOrientationRotated90
+    case 2: px = sw - aX; py = sh - aY; break;       // Rotated180
+    case 3: px = aY; py = sw - aX; break;            // Rotated270
+    default: break;
+    }
+    TRawEvent::TType type = TRawEvent::EButton1Down;
+    if (aAction == 1) type = TRawEvent::EPointerMove;
+    else if (aAction == 2) type = TRawEvent::EButton1Up;
+    TRawEvent ev;
+    Mem::FillZ(&ev, sizeof(ev));
+    ev.Set(type, px, py);
+    gWs.SimulateRawEvent(ev);
     gWs.Flush();
     return KErrNone;
 }
@@ -498,24 +554,62 @@ static PyObject* sl_send_char(PyObject*, PyObject* args)
 }
 
 
+static PyObject* sl_inject_pointer(PyObject*, PyObject* args)
+{
+    int x = 0, y = 0, action = 0;
+    if (!PyArg_ParseTuple(args, "iii", &x, &y, &action)) return NULL;
+    if (action < 0 || action > 2) return Py_BuildValue("i", (int)KErrArgument);
+    TInt res = KErrGeneral;
+    CTrapCleanup* tc = CTrapCleanup::New();
+    TRAPD(trapped, res = DoInjectPointer(x, y, action));
+    delete tc;
+    if (trapped != KErrNone) res = trapped;
+    return Py_BuildValue("i", (int)res);
+}
+
+static TInt HasPen()
+{
+    TInt pen = 0;
+    if (HAL::Get(HALData::EPen, pen) != KErrNone) pen = 0;
+    return pen ? 1 : 0;
+}
+
+/* screen_geometry() -> (w, h, rotation 0-3, touch 0/1) or a negative error:
+ * the size in the current rotation, the rotation the window server applies
+ * to pointer events, and HAL EPen (a digitiser is present). */
+static PyObject* sl_screen_geometry(PyObject*, PyObject*)
+{
+    TSize size;
+    TInt rot = 0;
+    TInt e = KErrGeneral;
+    CTrapCleanup* tc = CTrapCleanup::New();
+    TRAPD(trapped, e = ScreenGeometry(size, rot));
+    delete tc;
+    if (trapped != KErrNone) e = trapped;
+    if (e != KErrNone) return Py_BuildValue("i", (int)e);
+    return Py_BuildValue("(iiii)", (int)size.iWidth, (int)size.iHeight,
+                         (int)rot, (int)HasPen());
+}
+
+/* The current screen size: the WS screen device first (it follows rotation,
+ * and it is what CopyScreenToBitmap copies), HAL's panel size as fallback. */
 static PyObject* sl_screen_size(PyObject*, PyObject*)
 {
     TInt w = 0, h = 0;
-    TInt e = HAL::Get(HALData::EDisplayXPixels, w);
-    if (e != KErrNone || w <= 0) w = 0;
-    e = HAL::Get(HALData::EDisplayYPixels, h);
-    if (e != KErrNone || h <= 0) h = 0;
-    if (w == 0 || h == 0) {
-        TInt err;
-        CTrapCleanup* tc = CTrapCleanup::New();
-        TRAP(err, {
-            if (OpenScreen() == KErrNone) {
-                TSize size = gScreen->SizeInPixels();
-                w = size.iWidth;
-                h = size.iHeight;
-            }
-        })
-        delete tc;
+    TInt err;
+    CTrapCleanup* tc = CTrapCleanup::New();
+    TRAP(err, {
+        if (OpenScreen() == KErrNone) {
+            TSize size = gScreen->SizeInPixels();
+            w = size.iWidth;
+            h = size.iHeight;
+        }
+    })
+    delete tc;
+    if (w <= 0 || h <= 0) {
+        w = h = 0;
+        if (HAL::Get(HALData::EDisplayXPixels, w) != KErrNone || w <= 0) w = 0;
+        if (HAL::Get(HALData::EDisplayYPixels, h) != KErrNone || h <= 0) h = 0;
     }
     return Py_BuildValue("(ii)", (int)w, (int)h);
 }
@@ -567,12 +661,15 @@ static PyObject* sl_device_facts(PyObject*, PyObject*)
     HAL::Get(HALData::EMachineUid, uid);
     HAL::Get(HALData::EMemoryRAMFree, ramFree);
 
+    TInt rot = 0;
     TInt err;
     CTrapCleanup* tc = CTrapCleanup::New();
     TRAP(err, {
-        if (OpenScreen() == KErrNone) {
-            if (w <= 0 || h <= 0) {
-                TSize size = gScreen->SizeInPixels();
+        TSize size;
+        if (ScreenGeometry(size, rot) == KErrNone) {
+            // current rotation (landscape on a turned touch phone), not the
+            // HAL panel size
+            if (size.iWidth > 0 && size.iHeight > 0) {
                 w = size.iWidth;
                 h = size.iHeight;
             }
@@ -588,6 +685,8 @@ static PyObject* sl_device_facts(PyObject*, PyObject*)
     v = PyInt_FromLong(h);            PyDict_SetItemString(facts, "display_h", v); Py_DECREF(v);
     v = PyInt_FromLong(ramFree);      PyDict_SetItemString(facts, "ram_free", v);  Py_DECREF(v);
     v = PyInt_FromLong(mode);         PyDict_SetItemString(facts, "screen_mode", v); Py_DECREF(v);
+    v = PyInt_FromLong(rot);          PyDict_SetItemString(facts, "rotation", v);  Py_DECREF(v);
+    v = PyInt_FromLong(HasPen());     PyDict_SetItemString(facts, "touch", v);     Py_DECREF(v);
     char uidText[16];
     TPtr8 uidBuf((TUint8*)uidText, 0, sizeof(uidText));
     uidBuf.Format(_L8("0x%08x"), (TUint)uid);
@@ -1002,6 +1101,8 @@ static const PyMethodDef sl_methods[] = {
     {"device_facts",  (PyCFunction)sl_device_facts,  METH_VARARGS, NULL},
     {"inject_key",    (PyCFunction)sl_inject_key,    METH_VARARGS, NULL},
     {"send_char",     (PyCFunction)sl_send_char,     METH_VARARGS, NULL},
+    {"inject_pointer",(PyCFunction)sl_inject_pointer,METH_VARARGS, NULL},
+    {"screen_geometry",(PyCFunction)sl_screen_geometry,METH_VARARGS, NULL},
     {NULL, NULL, 0, NULL}
 };
 

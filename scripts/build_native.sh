@@ -49,7 +49,10 @@ cp "$SWTMP/epoc32/include/swinstdefs.inl" "$SWDIR/SWInstDefs.inl"
 cd "$ROOT/phone/native/_symbiolink/group"
 
 bldmake bldfiles >/dev/null
-abld build gcce urel
+abld build gcce urel _symbiolink
+if [ -f "$EPOCROOT/epoc32/release/armv5/lib/python25.dso" ]; then
+    abld build gcce urel _symbiolink_py25
+fi
 
 OUT="$EPOCROOT/epoc32/release/gcce/urel/_symbiolink.pyd"
 if [ ! -f "$OUT" ]; then
@@ -58,6 +61,18 @@ if [ ! -f "$OUT" ]; then
 fi
 cp "$OUT" "$ROOT/phone/native/out/_symbiolink.pyd"
 echo "built phone/native/out/_symbiolink.pyd"
+
+# The PyS60 2.0 build of the same source (kf__symbiolink.pyd, python25.lib).
+# Needs the PyS60 2.0 SDK plug-in in the SDK (docs/PYS60-2.0.md); skipped
+# with a note when it is not installed, so 1.4.5-only setups still build.
+if [ -f "$EPOCROOT/epoc32/release/armv5/lib/python25.dso" ]; then
+    OUT="$EPOCROOT/epoc32/release/gcce/urel/kf__symbiolink.pyd"
+    [ -f "$OUT" ] || { echo "build failed: $OUT missing" >&2; exit 1; }
+    cp "$OUT" "$ROOT/phone/native/out/kf__symbiolink.pyd"
+    echo "built phone/native/out/kf__symbiolink.pyd (PyS60 2.0)"
+else
+    echo "note: no PyS60 2.0 SDK plug-in (python25.dso), kf__symbiolink.pyd not built"
+fi
 
 # symbiolink_usb.exe: the USB CDC-ACM <-> TCP relay (phone/native/symbiolink_usb).
 cd "$ROOT/phone/native/symbiolink_usb/group"

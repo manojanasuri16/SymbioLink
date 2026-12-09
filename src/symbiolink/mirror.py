@@ -25,7 +25,7 @@ from .device import connect
 
 KEY_NAMES = ["up", "down", "left", "right", "select", "lsk", "rsk", "call", "end",
              "menu", "clear", "backspace", "0", "1", "2", "3", "4", "5", "6", "7",
-             "8", "9", "star", "hash"]
+             "8", "9", "star", "hash", "volup", "voldown", "focus", "camera"]
 
 # PC key -> (phone key, hold).  hold=True sends down/up, else press.
 Qt = QtCore.Qt
@@ -39,6 +39,8 @@ KEYMAP = {
     Qt.Key_F5: ("menu", False), Qt.Key_Escape: ("rsk", False),
     Qt.Key_Backspace: ("clear", True), Qt.Key_Delete: ("clear", True),
     Qt.Key_Asterisk: ("star", False), Qt.Key_NumberSign: ("hash", False),
+    Qt.Key_PageUp: ("volup", True), Qt.Key_PageDown: ("voldown", True),
+    Qt.Key_F6: ("camera", False),
 }
 for _d in range(10):
     KEYMAP[getattr(Qt, "Key_%d" % _d)] = (str(_d), False)
@@ -52,6 +54,9 @@ F3 / F4 &nbsp; call / end<br>
 F5 &nbsp; menu (apps key)<br>
 Backspace / Del &nbsp; clear<br>
 0-9 * # &nbsp; keypad<br>
+PgUp / PgDn &nbsp; volume up / down<br>
+F6 &nbsp; camera key<br>
+Mouse &nbsp; touch: click, drag, hold (touch screens)<br>
 Ctrl+T &nbsp; type text<br>
 Ctrl+S &nbsp; screenshot<br>
 Ctrl+R &nbsp; reconnect<br>
@@ -329,6 +334,9 @@ class MirrorClient(QtCore.QObject):
     def send_text(self, text):
         self._submit("input.text", {"text": text[:256]})
 
+    def send_touch(self, action, x, y):
+        self._submit("input.touch", {"action": action, "x": int(x), "y": int(y)})
+
     def request_keyframe(self):
         """Ask the phone for a full frame (rgb565z); harmless otherwise."""
         self._submit("screen.stream.key", {})
@@ -516,17 +524,81 @@ class MirrorClient(QtCore.QObject):
             self.frameReady.emit()
 
 
+def view_to_frame(view_w, view_h, frame_w, frame_h, x, y):
+    """Widget point -> phone screen pixel for a frame drawn scaled to fit and
+    centred (ScreenView.paintEvent); None outside the picture. Any frame size
+    or orientation (240x320, 360x640, 640x360 ...)."""
+    if frame_w <= 0 or frame_h <= 0 or view_w <= 0 or view_h <= 0:
+        return None
+    k = min(view_w / frame_w, view_h / frame_h)
+    w, h = int(frame_w * k), int(frame_h * k)
+    ox, oy = (view_w - w) // 2, (view_h - h) // 2
+    if not (ox <= x < ox + w and oy <= y < oy + h):
+        return None
+    fx = min(frame_w - 1, max(0, int((x - ox) / k)))
+    fy = min(frame_h - 1, max(0, int((y - oy) / k)))
+    return fx, fy
+
+
 class ScreenView(QtWidgets.QWidget):
+    """The phone picture. With touch on (a touch-screen phone), the mouse is
+    the finger: press = down, drag = move (at most every MOVE_MS), release =
+    up; touch(action, x, y) is called with phone screen pixels."""
+
+    MOVE_MS = 30
+
     def __init__(self, scale):
         super().__init__()
         self.scale = scale
         self.image = None
+        self.touch = None            # callable(action, x, y) or None
+        self._down = False
+        self._last_move = 0.0
+        self._last_pt = None
         self.setMinimumSize(int(240 * scale), int(320 * scale))
         self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
 
     def set_image(self, img):
         self.image = img
         self.update()
+
+    def _frame_point(self, ev, clamp=False):
+        if self.image is None or self.image.isNull():
+            return None
+        pos = ev.pos()
+        x, y = pos.x(), pos.y()
+        fw, fh = self.image.width(), self.image.height()
+        pt = view_to_frame(self.width(), self.height(), fw, fh, x, y)
+        if pt is None and clamp and self._last_pt is not None:
+            return self._last_pt         # dragged off the picture: stay at the edge
+        return pt
+
+    def mousePressEvent(self, ev):
+        if self.touch is None or ev.button() != Qt.LeftButton:
+            return super().mousePressEvent(ev)
+        pt = self._frame_point(ev)
+        if pt is None:
+            return
+        self._down, self._last_pt, self._last_move = True, pt, time.time()
+        self.touch("down", *pt)
+
+    def mouseMoveEvent(self, ev):
+        if not self._down or self.touch is None:
+            return super().mouseMoveEvent(ev)
+        pt = self._frame_point(ev, clamp=True)
+        now = time.time()
+        if pt is None or pt == self._last_pt or (now - self._last_move) * 1000 < self.MOVE_MS:
+            return
+        self._last_pt, self._last_move = pt, now
+        self.touch("move", *pt)
+
+    def mouseReleaseEvent(self, ev):
+        if not self._down or ev.button() != Qt.LeftButton:
+            return super().mouseReleaseEvent(ev)
+        self._down = False
+        pt = self._frame_point(ev, clamp=True) or self._last_pt
+        if self.touch is not None and pt is not None:
+            self.touch("up", *pt)
 
     def paintEvent(self, _ev):
         p = QtGui.QPainter(self)
@@ -554,15 +626,28 @@ class Keypad(QtWidgets.QWidget):
         [("7 pqrs", "7"), ("8 tuv", "8"), ("9 wxyz", "9")],
         [("*", "star"), ("0 ␣", "0"), ("#", "hash")],
     ]
-    HOLD = {"up", "down", "left", "right", "select", "clear"}
+    # A touch-screen phone without a keypad: only its hardware keys.
+    LAYOUT_TOUCH = [
+        [("Call", "call"), ("Menu", "menu"), ("End", "end")],
+        [("Vol +", "volup"), ("Vol -", "voldown"), ("Camera", "camera")],
+    ]
+    HOLD = {"up", "down", "left", "right", "select", "clear", "volup", "voldown"}
     COLORS = {"call": "#2e7d32", "end": "#c62828", "select": "#1565c0"}
 
     def __init__(self, client_getter):
         super().__init__()
         self.client = client_getter
-        grid = QtWidgets.QGridLayout(self)
-        grid.setSpacing(4)
-        for r, row in enumerate(self.LAYOUT):
+        self.grid = QtWidgets.QGridLayout(self)
+        self.grid.setSpacing(4)
+        self.buttons = []
+        self.set_layout(self.LAYOUT)
+
+    def set_layout(self, layout):
+        for b in self.buttons:
+            self.grid.removeWidget(b)
+            b.deleteLater()
+        self.buttons = []
+        for r, row in enumerate(layout):
             for c, cell in enumerate(row):
                 if cell is None:
                     continue
@@ -577,8 +662,9 @@ class Keypad(QtWidgets.QWidget):
                     b.released.connect(lambda k=key: self._send(k, "up"))
                 else:
                     b.clicked.connect(lambda _=False, k=key: self._send(k, "press"))
-                grid.addWidget(b, r, c)
-        grid.setRowStretch(len(self.LAYOUT), 1)
+                self.grid.addWidget(b, r, c)
+                self.buttons.append(b)
+        self.grid.setRowStretch(len(layout), 1)
 
     def _send(self, key, action):
         cl = self.client()
@@ -753,9 +839,17 @@ class MirrorWindow(QtWidgets.QMainWindow):
         inp = caps.get("input") or {}
         state = inp.get("state", "unsupported")
         self.input_ok = state == "ok"
+        touch = bool(inp.get("touch")) and self.input_ok
+        self.keypad.set_layout(Keypad.LAYOUT_TOUCH if touch else Keypad.LAYOUT)
         self.keypad.setEnabled(self.input_ok)
-        self.input_lbl.setText("input: %s" % state if self.input_ok
+        self.view.touch = self._touch if touch else None
+        self.input_lbl.setText(("input: %s%s" % (state, " + touch" if touch else ""))
+                               if self.input_ok
                                else "input %s: %s" % (state, inp.get("detail", "")))
+
+    def _touch(self, action, x, y):
+        if self.client and self.input_ok:
+            self.client.send_touch(action, x, y)
 
     def _on_reply(self, op, result):
         if isinstance(result, str):

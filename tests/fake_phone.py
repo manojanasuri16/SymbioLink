@@ -79,8 +79,11 @@ FAKE_SIS_ERRORS = {"corrupt": (-30472, "KSWInstErrFileCorrupted: the SIS file is
 class FakePhone:
     def __init__(self, root, port=DEFAULT_PORT, announce=False, announce_port=ANNOUNCE_PORT,
                  model="Simulated phone", server="symbiolink simulator",
-                 formats=("rgb565z", "jpeg")):
+                 formats=("rgb565z", "jpeg"), screen=(240, 320), touch=False):
         self.root = os.path.abspath(root)
+        self.screen = tuple(screen)    # (w, h) in the current orientation
+        self.touch = touch             # a touch-screen phone (0.7.0)
+        self.touches = []              # (action, x, y) pointer events, in order
         os.makedirs(self.root, exist_ok=True)
         self.port = port
         self.announce = announce
@@ -242,12 +245,14 @@ class FakePhone:
     def caps(self):
         caps = dict(CAPS)
         caps["screen"] = dict(CAPS["screen"], formats=list(self.formats))
+        caps["input"] = dict(CAPS["input"], touch=self.touch)
         return caps
 
     def op_info(self, seq, args):
         self.send_json(proto.TYPE_RES, seq, {
             "model": self.model, "platform": "Symbian OS 9.3 (fake)",
-            "screen": {"width": 240, "height": 320, "touch": False},
+            "screen": {"width": self.screen[0], "height": self.screen[1],
+                       "rotation": 0, "touch": self.touch},
             "memory": {"ram_free": 64 * 1024 * 1024, "ram_total": 96 * 1024 * 1024},
             "uptime_s": int(self.uptime_at_start + time.time() - self.started),
             "started_at_boot": self.uptime_at_start < 120,
@@ -475,6 +480,38 @@ class FakePhone:
         self.texts.append(text)
         print("fake phone: text %r" % text, flush=True)
         self.send_json(proto.TYPE_RES, seq, {"ok": True, "sent": len(text)})
+
+    def _pointer(self, action, x, y):
+        if not self.touch:
+            raise ValueError("touch input unsupported: no touch screen (HAL EPen = 0)")
+        x, y = int(x), int(y)
+        if not (0 <= x < self.screen[0] and 0 <= y < self.screen[1]):
+            raise ValueError("inject_pointer failed rc=-6")
+        self.touches.append((action, x, y))
+
+    def op_input_touch(self, seq, args):
+        action = args.get("action")
+        if action not in ("down", "move", "up"):
+            raise ValueError("unknown touch action %r (down, move, up)" % action)
+        self._pointer(action, args.get("x"), args.get("y"))
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "action": action,
+                                             "x": args.get("x"), "y": args.get("y")})
+
+    def op_input_tap(self, seq, args):
+        self._pointer("down", args.get("x"), args.get("y"))
+        self._pointer("up", args.get("x"), args.get("y"))
+        self.send_json(proto.TYPE_RES, seq, {"ok": True})
+
+    def op_input_swipe(self, seq, args):
+        x1, y1, x2, y2 = (int(args.get(k)) for k in ("x1", "y1", "x2", "y2"))
+        ms = max(0, min(5000, int(args.get("duration_ms") or 300)))
+        steps = max(1, ms // 20)
+        self._pointer("down", x1, y1)
+        for i in range(1, steps + 1):
+            if (x1, y1) != (x2, y2):
+                self._pointer("move", x1 + (x2 - x1) * i // steps, y1 + (y2 - y1) * i // steps)
+        self._pointer("up", x2, y2)
+        self.send_json(proto.TYPE_RES, seq, {"ok": True, "duration_ms": ms})
 
     # ------------------------------------------------- packages, apps, procs
     def op_pkg_install(self, seq, args):

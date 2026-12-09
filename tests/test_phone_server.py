@@ -348,6 +348,71 @@ class HandlersTest(unittest.TestCase):
         self.assertRaises(handlers.Unsupported, self.h.dispatch,
                           'input.key', {'key': 'nope'})
 
+    def test_touch_unsupported_without_touch_platform(self):
+        caps = self.h.dispatch('caps', {})[0]['caps']
+        self.assertEqual(caps['input']['touch'], False)
+        self.assertRaises(handlers.Unsupported, self.h.dispatch,
+                          'input.tap', {'x': 1, 'y': 2})
+
+    def test_touch_ops(self):
+        events = []
+        p = self.h.platform
+        p.touch_capability = lambda: {'state': 'ok', 'detail': 'fake'}
+        p.inject_pointer = lambda x, y, a: events.append((x, y, a))
+        try:
+            caps = self.h.dispatch('caps', {})[0]['caps']
+            self.assertEqual(caps['input']['touch'], True)
+            self.h.dispatch('input.tap', {'x': 10, 'y': 600})
+            self.assertEqual(events, [(10, 600, 0), (10, 600, 2)])
+            del events[:]
+            self.h.dispatch('input.touch', {'action': 'move', 'x': '5', 'y': 6})
+            self.assertEqual(events, [(5, 6, 1)])
+            del events[:]
+            res = self.h.dispatch('input.swipe', {'x1': 0, 'y1': 0, 'x2': 100,
+                                                  'y2': 50, 'duration_ms': 40})[0]
+            self.assertEqual(res['duration_ms'], 40)
+            self.assertEqual(events[0], (0, 0, 0))
+            self.assertEqual(events[-1], (100, 50, 2))
+            self.assertEqual(events[-2], (100, 50, 1))
+            del events[:]
+            # long press: same point, no moves
+            self.h.dispatch('input.swipe', {'x1': 7, 'y1': 8, 'x2': 7, 'y2': 8,
+                                            'duration_ms': 20})
+            self.assertEqual(events, [(7, 8, 0), (7, 8, 2)])
+            self.assertRaises(handlers.Unsupported, self.h.dispatch,
+                              'input.touch', {'action': 'press', 'x': 1, 'y': 1})
+            self.assertRaises(handlers.Unsupported, self.h.dispatch,
+                              'input.tap', {'x': 'a', 'y': 1})
+        finally:
+            del p.touch_capability
+            del p.inject_pointer
+
+    def test_key_names_follow_device_profile(self):
+        import n808
+        self.h.platform.device = n808.DEVICE
+        try:
+            names = self.h.dispatch('caps', {})[0]['caps']['input']['keys']
+            self.assertEqual(names, ['call', 'camera', 'end', 'focus', 'menu',
+                                     'voldown', 'volup'])
+            # every key still works
+            self.h.platform.keys = []
+            self.h.dispatch('input.key', {'key': 'volup'})
+            self.assertEqual(self.h.platform.keys, [(0xA2, 0)])
+        finally:
+            del self.h.platform.device
+        self.assertTrue(n808.matches('Nokia 808 PureView'))
+        self.assertTrue(n808.matches('Nokia RM-807'))
+        self.assertFalse(n808.matches('Nokia N79'))
+
+    def test_screen_capture_too_big_is_reencoded(self):
+        old = FakeImage.data
+        FakeImage.data = 'x' * (handlers.FRAME_LIMIT + 1)
+        try:
+            head, data = self.h.dispatch('screen.capture', {})
+            self.assertTrue(len(data) <= handlers.FRAME_LIMIT)
+        finally:
+            FakeImage.data = old
+
     def test_input_text(self):
         self.h.platform.chars = []
         result, _ = self.h.dispatch('input.text', {'text': u'hi'})
@@ -578,6 +643,249 @@ class UsbCapability(unittest.TestCase):
         usb = self.p.extra_capabilities()['usb']
         self.assertEqual(usb['state'], 'ok')
         self.assertTrue(usb['detail'].find('relay started') >= 0)
+
+
+
+class TouchPlatform(unittest.TestCase):
+    """s60v3 touch plumbing over a fake native module (0.7.0)."""
+
+    class Native(object):
+        def __init__(self, geo, caps):
+            self.geo, self.caps, self.sent = geo, caps, []
+
+        def screen_geometry(self):
+            return self.geo
+
+        def capabilities(self):
+            return self.caps
+
+        def inject_pointer(self, x, y, a):
+            self.sent.append((x, y, a))
+            return 0
+
+        def device_facts(self):
+            return {'display_w': 640, 'display_h': 360, 'rotation': 1, 'touch': 1}
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(ROOT, 'phone', 'platforms'))
+        import s60v3
+        self.s60v3 = s60v3
+        self.p = s60v3.S60v3Platform()
+
+    def test_model_808(self):
+        self.assertEqual(self.s60v3.model_from_firmware('V 113.010.1508 RM-807 (c) Nokia'),
+                         'Nokia 808 PureView')
+
+    def test_touch_states(self):
+        self.p.native = None
+        self.assertEqual(self.p.touch_capability()['state'], 'unsupported')
+        self.p.native = self.Native((240, 320, 0, 0), ('SwEvent',))
+        self.assertEqual(self.p.touch_capability()['state'], 'unsupported')
+        self.p.native = self.Native((360, 640, 0, 1), ())
+        self.assertEqual(self.p.touch_capability()['state'], 'blocked')
+        self.p.native = self.Native((360, 640, 0, 1), ('SwEvent',))
+        self.assertEqual(self.p.touch_capability()['state'], 'ok')
+        self.p.inject_pointer(3, 4, 2)
+        self.assertEqual(self.p.native.sent, [(3, 4, 2)])
+
+    def test_info_reports_rotation_and_touch(self):
+        self.p.native = self.Native((640, 360, 1, 1), ('SwEvent',))
+        screen = self.p.info()['screen']
+        self.assertEqual((screen['width'], screen['height']), (640, 360))
+        self.assertEqual(screen['rotation'], 90)
+        self.assertTrue(screen['touch'])
+
+
+
+class FakeCanvas(object):
+    def __init__(self, w, h):
+        self.size = (w, h)
+        self.texts = []
+        self.boxes = 0
+
+    def clear(self, color):
+        self.texts = []
+
+    def text(self, pos, s, fill=None, font=None):
+        assert type(s) is type(u'')
+        x, y = pos
+        assert -2000 < x < 4000 and -4000 < y < 8000, pos
+        self.texts.append(s)
+
+    def rectangle(self, box, outline=None, fill=None, width=1):
+        self.boxes = self.boxes + 1
+
+    def ellipse(self, box, outline=None, fill=None):
+        pass
+
+    def line(self, pts, outline=None, width=1):
+        pass
+
+
+class FakeAuth(object):
+    def __init__(self):
+        self.keys = {'aa11': ['k', 'manjaro-pc'], 'bb22': ['k', 'thinkpad']}
+        self.pairing = None
+
+    def paired(self):
+        out = [(k, self.keys[k][1]) for k in self.keys.keys()]
+        out.sort()
+        return out
+
+
+class FakePlat(object):
+    usb_state = ('ok', 'relay')
+
+
+class FakeApp(object):
+    def __init__(self):
+        self.pair_code = None
+        self.conn = None
+        self.sess = None
+        self.sock = object()
+        self.port = 47020
+        self.announce_on = 1
+        self.bt_channel = None
+        self.rx = self.tx = 0
+        self.status = u'listening'
+        self.lines = [u'usb relay started', u'listening on 47020']
+        self.auth = FakeAuth()
+        self.platform = FakePlat()
+        self.calls = []
+        self.bt = 0
+
+    def version_text(self):
+        return u'0.7.1'
+
+    def bt_enabled(self):
+        return self.bt
+
+    def __getattr__(self, name):
+        # start_usb, toggle_announce, bt_on, choose_port ... are recorded
+        if name.startswith('__'):
+            raise AttributeError(name)
+        return lambda *a, **k: self.calls.append((name,) + a)
+
+
+class Screen(unittest.TestCase):
+    """phone/server/ui.py on 240x320, 360x640 and 640x360 (0.7.1)."""
+
+    def setUp(self):
+        import ui
+        self.ui_mod = ui
+        self.app = FakeApp()
+        self.app.handlers = handlers.Handlers(FakePlatform(tempfile.mkdtemp()), 'x')
+        self.ui = ui.Ui(self.app)
+
+    def draw_all(self, w, h):
+        c = FakeCanvas(w, h)
+        for tab in (0, 1, 2):
+            self.ui.tab = tab
+            self.ui.draw(c, w, h)
+            self.assertTrue(c.texts)
+        self.ui.page = 'paired'
+        self.ui.draw(c, w, h)
+        self.assertTrue(u'manjaro-pc' in c.texts)
+        self.ui.page = None
+        self.ui.tab = 0
+        return c
+
+    def test_all_views_all_sizes(self):
+        self.app.conn = object()
+        self.app.sess = {'pc_id': 'aa11', 'via': 'usb', 'trusted': 1}
+        for _ in range(25):
+            self.app.rx = self.app.rx + 5000
+            self.ui.sample()
+        self.ui.note_op('input.tap', {'x': 3, 'y': 4})
+        for w, h in ((240, 320), (360, 640), (640, 360), (320, 240)):
+            c = self.draw_all(w, h)
+            self.ui.draw(c, w, h)
+            self.assertTrue(u'Connected' in c.texts)
+            if w >= 360 or w < h:
+                self.assertTrue(u'manjaro-pc over USB' in c.texts, (w, h))
+        self.assertEqual(len(self.ui.traffic), self.ui_mod.BARS)
+
+    def test_keys_tabs_and_select(self):
+        c = FakeCanvas(240, 320)
+        self.ui.draw(c, 240, 320)
+        # Status: focus starts on the Wi-Fi chip, Select toggles announce
+        self.assertEqual(self.ui.key('select'), 1)
+        self.assertEqual(self.app.calls[-1], ('toggle_announce',))
+        self.ui.key('left')
+        self.assertEqual(self.ui.tab, 2)
+        self.ui.key('right')
+        self.ui.key('right')
+        self.assertEqual(self.ui.tab, 1)
+        self.ui.key('right')
+        self.ui.draw(c, 240, 320)
+        for _ in range(10):
+            self.ui.key('down')
+            self.ui.draw(c, 240, 320)
+        self.assertEqual(self.ui.order[self.ui.focus[2]][0], 'set:paired')
+        self.ui.key('select')
+        self.assertEqual(self.ui.page, 'paired')
+        self.ui.draw(c, 240, 320)
+        self.ui.key('select')               # first PC's forget target
+        self.assertEqual(self.app.calls[-1], ('forget_one', 'aa11'))
+        self.assertEqual(self.ui.back(), 1)
+        self.assertEqual(self.ui.page, None)
+        self.assertEqual(self.ui.back(), 0)
+
+    def test_scroll_keeps_focus_visible(self):
+        c = FakeCanvas(640, 360)
+        self.ui.tab = 2
+        self.ui.draw(c, 640, 360)
+        for _ in range(7):
+            self.ui.key('down')
+            self.ui.draw(c, 640, 360)
+        box = self.ui.order[self.ui.focus[2]][1]
+        self.assertTrue(box[3] <= self.ui.area[1], (box, self.ui.area))
+        self.assertTrue(self.ui.scroll[2] > 0)
+
+    def test_touch_taps_and_drag(self):
+        c = FakeCanvas(360, 640)
+        self.ui.draw(c, 360, 640)
+        # tap the Settings tab
+        self.ui.pointer('down', 300, 620)
+        self.assertEqual(self.ui.pointer('up', 300, 620), 1)
+        self.assertEqual(self.ui.tab, 2)
+        self.ui.draw(c, 360, 640)
+        x1, y1, x2, y2, action = [h for h in self.ui.hits if h[4] == 'set:bt'][0]
+        self.ui.pointer('down', x1 + 5, y1 + 5)
+        self.ui.pointer('up', x1 + 5, y1 + 5)
+        self.assertEqual(self.app.calls[-1], ('bt_on',))
+        # a drag scrolls (landscape Settings overflows) and does not tap
+        c = FakeCanvas(640, 360)
+        self.ui.draw(c, 640, 360)
+        n = len(self.app.calls)
+        self.ui.pointer('down', 100, 200)
+        self.ui.pointer('drag', 100, 120)
+        self.ui.pointer('up', 100, 120)
+        self.assertEqual(len(self.app.calls), n)
+        self.assertTrue(self.ui.scroll[2] > 0)
+
+    def test_pairing_sheet(self):
+        self.app.pair_code = u'482 913'
+        self.app.auth.pairing = {'name': 'manjaro-pc'}
+        c = FakeCanvas(360, 640)
+        self.ui.draw(c, 360, 640)
+        for d in u'482913':
+            self.assertTrue(d in c.texts)
+        self.assertTrue(u'Pair with manjaro-pc?' in c.texts)
+        # modal: tabs are not hit, left/right do nothing, select cancels
+        self.assertEqual([h[4] for h in self.ui.hits], ['pair:cancel'])
+        self.assertEqual(self.ui.key('left'), 0)
+        self.ui.key('select')
+        self.assertEqual(self.app.calls[-1], ('cancel_pairing',))
+        c = FakeCanvas(240, 320)
+        self.ui.draw(c, 240, 320)
+
+    def test_op_detail(self):
+        d = self.ui_mod.op_detail
+        self.assertEqual(d('fs.write', {'path': 'E:\\a'}), u'E:\\a')
+        self.assertEqual(d('input.text', {'text': u'abc'}), u'3 characters')
+        self.assertEqual(d('input.swipe', {'x1': 1, 'y1': 2, 'x2': 3, 'y2': 4}), u'1,2 to 3,4')
+        self.assertEqual(d('caps', {}), u'')
 
 
 if __name__ == '__main__':

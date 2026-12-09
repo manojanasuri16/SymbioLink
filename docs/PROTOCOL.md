@@ -212,8 +212,10 @@ next update only after the previous one has been fully written.
 
 Request `{"key": "select", "action": "press"}`. `action` is `press` (down+up,
 default), `down` or `up`. Key names (case-insensitive): `up down left right
-select lsk rsk call end menu clear backspace 0-9 star hash`; the list is also in
-`caps.input.keys`. Response `{"ok": true, "key": "select", "action": "press",
+select lsk rsk call end menu clear backspace 0-9 star hash volup voldown focus
+camera` (0.7.0 added the side keys; `focus` = camera key half press).
+`caps.input.keys` lists the keys the phone physically has (its device
+profile); every name above is accepted. Response `{"ok": true, "key": "select", "action": "press",
 "scan": 167, "code": 63557}`. Injection is `RWsSession::SimulateRawEvent` with the
 scan code (needs SwEvent), so it goes to whichever app is in the foreground.
 
@@ -223,6 +225,26 @@ Request `{"text": "hello"}` (max 256 characters) → `{"ok": true, "sent": 5}`.
 Each character is sent as a key event with that character code
 (`RWsSession::SimulateKeyEvent`), which editors accept directly; it is not
 multi-tap.
+
+### `input.touch`, `input.tap`, `input.swipe` (0.7.0)
+
+Touch-screen phones only: `caps.input.touch` is `true` when the phone has a
+digitiser (HAL `EPen`) and the process holds SwEvent; `caps.input.touch_detail`
+gives the state and reason. Coordinates are screen pixels in the **current**
+orientation, the same space as `screen.capture` and the stream frames; the
+phone maps them back through the screen rotation (the window server rotates
+raw pointer events from digitiser space). Points outside the screen are
+refused (`rc=-6`).
+
+- `input.touch` `{"action": "down"|"move"|"up", "x": 10, "y": 20}`: one
+  pointer event (`EButton1Down`, `EPointerMove`, `EButton1Up`).
+- `input.tap` `{"x": 10, "y": 20}`: down + up.
+- `input.swipe` `{"x1", "y1", "x2", "y2", "duration_ms": 300}`: down, a move
+  every 20 ms, up; `duration_ms` 0-5000. The same start and end point is a
+  long press. The phone answers when the gesture is done.
+
+`info.screen` carries `width`, `height` (current rotation), `rotation`
+(0/90/180/270) and `touch`.
 
 ## Packages, apps, processes, logs (0.5.0)
 

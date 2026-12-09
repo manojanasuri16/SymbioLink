@@ -24,6 +24,9 @@ except Exception:
     KEYS = {}
 
 KEY_ACTIONS = {'press': 0, 'down': 1, 'up': 2}
+TOUCH_ACTIONS = {'down': 0, 'move': 1, 'up': 2}
+SWIPE_MAX_MS = 5000            # a swipe / long press blocks the server
+SWIPE_STEP_MS = 20             # one EPointerMove per step
 
 SELF_UID = 'e7a3d601'          # the SymbioLink app package / SID
 RELAY_SID = 'e7a3d5f8'         # symbiolink_usb.exe
@@ -561,10 +564,25 @@ class Handlers(features.Features, clipboard.Clipboard):
             cap = {'state': 'unsupported', 'detail': str(e)}
         cap['keys'] = self.key_names()
         cap['text'] = cap.get('state') == 'ok'
+        touch = {'state': 'unsupported', 'detail': 'platform has no touch support'}
+        f = getattr(self.platform, 'touch_capability', None)
+        if f is not None:
+            try:
+                touch = f()
+            except Exception, e:
+                touch = {'state': 'unsupported', 'detail': str(e)}
+        cap['touch'] = touch.get('state') == 'ok'
+        cap['touch_detail'] = touch
         return cap
 
     def key_names(self):
-        names = KEYS.keys()
+        """The keys this phone physically has (device profile); input.key
+        still accepts every name in KEYS."""
+        keys = KEYS
+        dev = getattr(self.platform, 'device', None)
+        if dev is not None and getattr(dev, 'keys', None):
+            keys = dev.keys
+        names = keys.keys()
         names.sort()
         return names
 
@@ -677,6 +695,10 @@ class Handlers(features.Features, clipboard.Clipboard):
             os.remove(path)
         except:
             pass
+        if len(data) > FRAME_LIMIT:
+            # a big screen (360x640) at the default quality can pass one
+            # SL/1 payload: re-encode at a quality that fits
+            data, width, height, q = self.encode_frame(85)
         return ({'ok': True, 'mime': 'image/jpeg', 'width': width,
                  'height': height, 'size': len(data),
                  'source': self.platform.screen_source()}, data)
@@ -788,6 +810,67 @@ class Handlers(features.Features, clipboard.Clipboard):
         return {'ok': True, 'key': name, 'action': action, 'scan': scan,
                 'code': code}, None
 
+    def _point(self, args, xk, yk):
+        try:
+            return int(args.get(xk)), int(args.get(yk))
+        except:
+            raise Unsupported('%s and %s must be integers (screen pixels)' % (xk, yk))
+
+    def _touch_ready(self):
+        f = getattr(self.platform, 'inject_pointer', None)
+        if f is None:
+            raise Unsupported('touch input is not available on this platform')
+        cap = self.platform.touch_capability()
+        if cap.get('state') != 'ok':
+            raise Unsupported('touch input %s: %s' % (cap.get('state'), cap.get('detail')))
+        return f
+
+    def input_touch(self, args):
+        """One pointer event: action down / move / up at x, y."""
+        action = str(args.get('action') or '')
+        if not TOUCH_ACTIONS.has_key(action):
+            raise Unsupported('unknown touch action %r (down, move, up)' % action)
+        x, y = self._point(args, 'x', 'y')
+        self._touch_ready()(x, y, TOUCH_ACTIONS[action])
+        return {'ok': True, 'action': action, 'x': x, 'y': y}, None
+
+    def input_tap(self, args):
+        x, y = self._point(args, 'x', 'y')
+        inject = self._touch_ready()
+        inject(x, y, 0)
+        inject(x, y, 2)
+        return {'ok': True, 'x': x, 'y': y}, None
+
+    def input_swipe(self, args):
+        """Down at (x1, y1), moves to (x2, y2) over duration_ms, up. The
+        same point twice with a duration is a long press (adb input swipe)."""
+        x1, y1 = self._point(args, 'x1', 'y1')
+        x2, y2 = self._point(args, 'x2', 'y2')
+        try:
+            ms = int(args.get('duration_ms') or 300)
+        except:
+            ms = 300
+        if ms < 0:
+            ms = 0
+        if ms > SWIPE_MAX_MS:
+            ms = SWIPE_MAX_MS
+        inject = self._touch_ready()
+        steps = ms / SWIPE_STEP_MS
+        if steps < 1:
+            steps = 1
+        inject(x1, y1, 0)
+        try:
+            i = 1
+            while i <= steps:
+                time.sleep(float(ms) / steps / 1000.0)
+                if x1 != x2 or y1 != y2:
+                    inject(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps, 1)
+                i = i + 1
+        finally:
+            inject(x2, y2, 2)
+        return {'ok': True, 'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2,
+                'duration_ms': ms}, None
+
     def input_text(self, args):
         text = args.get('text') or u''
         if len(text) > 256:
@@ -800,6 +883,7 @@ class Handlers(features.Features, clipboard.Clipboard):
     OPS = ('caps', 'hello', 'info', 'battery', 'fs.list', 'fs.read', 'fs.write',
            'fs.write.end', 'fs.mkdir', 'fs.rm', 'screen.capture', 'screen.frame',
            'screen.stream', 'input.key', 'input.text',
+           'input.touch', 'input.tap', 'input.swipe',
            'pkg.install', 'pkg.uninstall', 'app.list', 'app.start',
            'proc.list', 'proc.kill', 'sys.reboot', 'sys.bootstart', 'net.ap',
            'log.read', 'log.list') + features.Features.FEATURE_OPS + \

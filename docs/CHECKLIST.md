@@ -151,7 +151,8 @@ client) and the install aborted. The app also did not exit by itself within
 
 | Item | Blocked on |
 |---|---|
-| Touch injection (S60 5th Edition / Symbian^3) | a device with a touchscreen; the same `SwEvent` route as key injection |
+| Touch injection (S60 5th Edition / Symbian^3), 0.7.0 code | on a touch phone: `symdb input tap` on a home-screen icon in portrait and landscape (rotation mapping), `swipe`, `longpress`, symcast mouse drag; native `screen_geometry()` rotation value |
+| Symbian Belle (808) basics, 0.7.0 | Python for S60 1.4.5 installs and runs; the SIS (S60 3rd platform id) installs; capture size follows rotation (360x640 / 640x360) and is not black; side keys `volup voldown focus camera call menu end`; USB PC Suite mode id and which `ACM::n` the relay opens; silent install (swinstcli ordinals) |
 | `symdb reboot` | no restart API in the public S60 3rd SDKs (`RStarterSession` not shipped); reported as unsupported |
 
 ## Not started (later phases)

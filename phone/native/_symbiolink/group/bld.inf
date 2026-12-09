@@ -3,3 +3,5 @@ GCCE
 
 PRJ_MMPFILES
 _symbiolink.mmp
+// PyS60 2.0 (Python 2.5) build of the same module, docs/PYS60-2.0.md
+_symbiolink_py25.mmp

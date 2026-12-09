@@ -662,14 +662,64 @@ def cmd_screencap(args):
 
 
 KEY_HELP = ("up down left right select lsk rsk call end menu clear "
-            "0-9 star hash")
+            "0-9 star hash volup voldown focus camera")
+
+TOUCH_USAGE = {
+    "tap": "input tap X Y",
+    "swipe": "input swipe X1 Y1 X2 Y2 [MS]",
+    "longpress": "input longpress X Y [MS]",
+    "touch": "input touch down|move|up X Y",
+}
+
+
+def touch_request(kind, values):
+    """(op, args) for the touch forms of `symdb input` (adb input tap/swipe).
+    Coordinates are screen pixels in the current orientation, as in a
+    screencap. Raises ValueError with the usage on bad arguments."""
+    usage = "usage: symdb " + TOUCH_USAGE[kind]
+    vals = list(values)
+    action = None
+    if kind == "touch":
+        if not vals or vals[0] not in ("down", "move", "up"):
+            raise ValueError(usage)
+        action = vals.pop(0)
+    try:
+        nums = [int(v) for v in vals]
+    except ValueError:
+        raise ValueError(usage) from None
+    if kind in ("tap", "touch") and len(nums) == 2:
+        args = {"x": nums[0], "y": nums[1]}
+        if action:
+            args["action"] = action
+            return "input.touch", args
+        return "input.tap", args
+    if kind == "swipe" and len(nums) in (4, 5):
+        args = dict(zip(("x1", "y1", "x2", "y2"), nums[:4]))
+        args["duration_ms"] = nums[4] if len(nums) == 5 else 300
+        return "input.swipe", args
+    if kind == "longpress" and len(nums) in (2, 3):
+        return "input.swipe", {"x1": nums[0], "y1": nums[1], "x2": nums[0],
+                               "y2": nums[1],
+                               "duration_ms": nums[2] if len(nums) == 3 else 1000}
+    raise ValueError(usage)
 
 
 def cmd_input(args):
     """adb shell input keyevent / text, for Symbian."""
+    touch = None
+    if args.kind in TOUCH_USAGE:
+        try:
+            touch = touch_request(args.kind, args.values)
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
     dev = open_device(args)
     try:
-        if args.kind == "key":
+        if touch:
+            op, req = touch
+            timeout = 30.0 + req.get("duration_ms", 0) / 1000.0
+            dev.request_slow(op, timeout, **req)
+        elif args.kind == "key":
             for name in args.values:
                 dev.request("input.key", key=name, action=args.action)
         else:
@@ -864,9 +914,11 @@ def build_parser():
     p.add_argument("output", nargs="?", default="screenshot.jpg")
     p.set_defaults(func=cmd_screencap)
 
-    p = sub.add_parser("input", help="press keys or type text on the phone (adb shell input)")
-    p.add_argument("kind", choices=["key", "text"])
-    p.add_argument("values", nargs="+", help="key names (%s) or the text to type" % KEY_HELP)
+    p = sub.add_parser("input", help="press keys, type text or touch the screen (adb shell input)")
+    p.add_argument("kind", choices=["key", "text", "tap", "swipe", "longpress", "touch"])
+    p.add_argument("values", nargs="+",
+                   help="key names (%s), the text to type, or touch coordinates in screen "
+                        "pixels: %s" % (KEY_HELP, "; ".join(TOUCH_USAGE.values())))
     p.add_argument("--action", choices=["press", "down", "up"], default="press",
                    help="for keys: press (default), or hold with down/up")
     p.set_defaults(func=cmd_input)

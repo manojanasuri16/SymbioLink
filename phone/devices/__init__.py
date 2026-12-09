@@ -2,9 +2,11 @@
 # key mapping; nothing else in the project needs changing.
 
 import n79
+import n808
 
 PROFILES = {
     'n79': n79.DEVICE,
+    'n808': n808.DEVICE,
 }
 
 DEFAULT = n79.DEVICE

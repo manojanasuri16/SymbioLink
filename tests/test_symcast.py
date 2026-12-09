@@ -89,6 +89,62 @@ class MirrorTest(unittest.TestCase):
         print("frames received: %d" % n)
 
 
+class TouchTest(unittest.TestCase):
+    """A touch-screen phone: touch keypad, mouse = finger (0.7.0)."""
+
+    def test_view_to_frame(self):
+        from symbiolink.mirror import view_to_frame
+        # 360x640 frame in a 720x640 view: scale 1, centred at x 180
+        self.assertEqual(view_to_frame(720, 640, 360, 640, 180, 0), (0, 0))
+        self.assertEqual(view_to_frame(720, 640, 360, 640, 539, 639), (359, 639))
+        self.assertIsNone(view_to_frame(720, 640, 360, 640, 100, 10))
+        # landscape 640x360 in a 320x320 view: scale 0.5, centred at y 70
+        self.assertEqual(view_to_frame(320, 320, 640, 360, 160, 160), (320, 180))
+        self.assertIsNone(view_to_frame(320, 320, 640, 360, 10, 10))
+        self.assertIsNone(view_to_frame(0, 0, 640, 360, 0, 0))
+
+    def test_mouse_sends_touch(self):
+        tmp = tempfile.mkdtemp()
+        port = free_port()
+        phone = FakePhone(tmp, port, touch=True).start()
+        self.addCleanup(phone.stop)
+        win = MirrorWindow("127.0.0.1", port, scale=1)
+        win.show()
+        self.addCleanup(win.close)
+        self.assertTrue(pump_until(lambda: win.frame_size is not None), "no frames")
+        self.assertTrue(pump_until(lambda: win.view.touch is not None), "touch not enabled")
+        labels = [b.text() for b in win.keypad.buttons]
+        self.assertIn("Vol +", labels)
+        self.assertNotIn("2 abc", labels)
+        win.view.resize(240, 320)            # the frame fills it: 1:1 pixels
+        from PyQt5 import QtGui
+        from PyQt5.QtCore import QPoint, Qt
+
+        def mouse(kind, x, y, button=Qt.LeftButton, buttons=Qt.LeftButton):
+            ev = QtGui.QMouseEvent(kind, QPoint(x, y), button, buttons, Qt.NoModifier)
+            QtWidgets.QApplication.sendEvent(win.view, ev)
+
+        win.view.MOVE_MS = 0
+        mouse(QtCore.QEvent.MouseButtonPress, 10, 20)
+        mouse(QtCore.QEvent.MouseMove, 30, 40, Qt.NoButton)
+        mouse(QtCore.QEvent.MouseButtonRelease, 30, 40, Qt.LeftButton, Qt.NoButton)
+        self.assertTrue(pump_until(lambda: len(phone.touches) >= 3), phone.touches)
+        self.assertEqual(phone.touches, [("down", 10, 20), ("move", 30, 40), ("up", 30, 40)])
+
+    def test_keypad_phone_has_no_mouse_touch(self):
+        tmp = tempfile.mkdtemp()
+        port = free_port()
+        phone = FakePhone(tmp, port).start()
+        self.addCleanup(phone.stop)
+        win = MirrorWindow("127.0.0.1", port, scale=1)
+        win.show()
+        self.addCleanup(win.close)
+        self.assertTrue(pump_until(lambda: win.frame_size is not None), "no frames")
+        pump_until(lambda: False, 0.3)
+        self.assertIsNone(win.view.touch)
+        self.assertIn("2 abc", [b.text() for b in win.keypad.buttons])
+
+
 class FormatTest(unittest.TestCase):
     """rgb565z by default, JPEG fallback for old phones, keyframes, recording,
     drag and drop."""

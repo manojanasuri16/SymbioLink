@@ -265,11 +265,14 @@ static const TKeyDef KKeys[] = {
     {"0", 0x30, 0x30}, {"1", 0x31, 0x31}, {"2", 0x32, 0x32}, {"3", 0x33, 0x33},
     {"4", 0x34, 0x34}, {"5", 0x35, 0x35}, {"6", 0x36, 0x36}, {"7", 0x37, 0x37},
     {"8", 0x38, 0x38}, {"9", 0x39, 0x39},
-    {"backspace", 0x01, 0x0008}, {"call", 0xC4, 0xF862}, {"clear", 0x01, 0x0008},
-    {"down", 0x11, 0xF80A}, {"end", 0xC5, 0xF863}, {"hash", 0x7F, 0x23},
+    {"backspace", 0x01, 0x0008}, {"call", 0xC4, 0xF862}, {"camera", 0xE3, 0xF881},
+    {"clear", 0x01, 0x0008},
+    {"down", 0x11, 0xF80A}, {"end", 0xC5, 0xF863}, {"focus", 0xE2, 0xF880},
+    {"hash", 0x7F, 0x23},
     {"left", 0x0E, 0xF807}, {"lsk", 0xA4, 0xF842}, {"menu", 0xB4, 0xF852},
     {"right", 0x0F, 0xF808}, {"rsk", 0xA5, 0xF843}, {"select", 0xA7, 0xF845},
     {"star", 0x2A, 0x2A}, {"up", 0x10, 0xF809},
+    {"voldown", 0xA3, 0xF841}, {"volup", 0xA2, 0xF840},
 };
 static const TInt KKeyCount = sizeof(KKeys) / sizeof(KKeys[0]);
 
@@ -510,6 +513,7 @@ private:
     void OpStream(TUint aSeq, const CJson& aArgs);
     void OpStreamStop(TUint aSeq);
     void OpKey(TUint aSeq, const CJson& aArgs);
+    void OpTouch(TUint aSeq, const TDesC8& aOp, const CJson& aArgs);
     void OpText(TUint aSeq, const CJson& aArgs);
     void OpInstall(TUint aSeq, const CJson& aArgs);
     void OpUninstall(TUint aSeq, const CJson& aArgs);
@@ -1143,6 +1147,8 @@ void CConn::Dispatch(TUint aSeq, const TDesC8& aOp, const CJson& aArgs)
     }
     else if (aOp == _L8("input.key")) OpKey(aSeq, aArgs);
     else if (aOp == _L8("input.text")) OpText(aSeq, aArgs);
+    else if (aOp == _L8("input.touch") || aOp == _L8("input.tap")
+             || aOp == _L8("input.swipe")) OpTouch(aSeq, aOp, aArgs);
     else if (aOp == _L8("pkg.install")) OpInstall(aSeq, aArgs);
     else if (aOp == _L8("pkg.uninstall")) OpUninstall(aSeq, aArgs);
     else if (aOp == _L8("app.list")) OpAppList(aSeq);
@@ -1165,13 +1171,14 @@ void CConn::Dispatch(TUint aSeq, const TDesC8& aOp, const CJson& aArgs)
 // Writes the info object into iW (aSeq unused: also used inside hello).
 void CConn::OpInfo(TUint)
 {
-    TInt w = 0, h = 0, ramFree = 0, ramTotal = 0;
-    HAL::Get(HALData::EDisplayXPixels, w);
-    HAL::Get(HALData::EDisplayYPixels, h);
+    TInt w = 0, h = 0, ramFree = 0, ramTotal = 0, pen = 0;
+    TSize s = iSrv.Screen().Size();     // current rotation (0.7.0)
+    w = s.iWidth; h = s.iHeight;
     if (w <= 0 || h <= 0) {
-        TSize s = iSrv.Screen().Size();
-        w = s.iWidth; h = s.iHeight;
+        HAL::Get(HALData::EDisplayXPixels, w);
+        HAL::Get(HALData::EDisplayYPixels, h);
     }
+    if (HAL::Get(HALData::EPen, pen) != KErrNone) pen = 0;
     HAL::Get(HALData::EMemoryRAMFree, ramFree);
     HAL::Get(HALData::EMemoryRAM, ramTotal);
     iW.BeginObj();
@@ -1179,7 +1186,9 @@ void CConn::OpInfo(TUint)
     iW.KStr8(_L8("platform"), _L8("S60 3rd Edition"));
     iW.KStr(_L8("os_version"), iSrv.SwVersion());
     iW.Key(_L8("screen")); iW.BeginObj();
-    iW.KInt(_L8("width"), w); iW.KInt(_L8("height"), h); iW.KBool(_L8("touch"), EFalse);
+    iW.KInt(_L8("width"), w); iW.KInt(_L8("height"), h);
+    iW.KInt(_L8("rotation"), iSrv.Screen().Rotation() * 90);
+    iW.KBool(_L8("touch"), pen != 0);
     iW.EndObj();
     iW.Key(_L8("memory")); iW.BeginObj();
     iW.KInt(_L8("ram_free"), ramFree); iW.KInt(_L8("ram_total"), ramTotal);
@@ -1229,6 +1238,9 @@ void CConn::OpCaps(TUint)
     for (TInt i = 0; i < KKeyCount; i++) iW.Str8(TPtrC8((const TUint8*)KKeys[i].iName));
     iW.EndArr();
     iW.KBool(_L8("text"), sw);
+    TInt pen = 0;
+    if (HAL::Get(HALData::EPen, pen) != KErrNone) pen = 0;
+    iW.KBool(_L8("touch"), sw && pen != 0);
     iW.EndObj();
     CapState(iW, _L8("apps"), _L8("ok"), _L8("RApaLsSession GetAllApps/StartApp"));
     CapState(iW, _L8("processes"), _L8("ok"), _L8("TFindProcess"));
@@ -1264,7 +1276,7 @@ void CConn::OpCaps(TUint)
         "hello", "auth", "caps", "info", "pair.list", "fs.list", "fs.read", "fs.write",
         "fs.write.end", "fs.mkdir", "fs.rm", "screen.capture", "screen.frame",
         "screen.stream", "screen.stream.stop", "screen.stream.key", "input.key",
-        "input.text", "pkg.install", "pkg.uninstall", "app.list", "app.start",
+        "input.text", "input.touch", "input.tap", "input.swipe", "pkg.install", "pkg.uninstall", "app.list", "app.start",
         "proc.list", "proc.kill", "log.read", "log.list", "sys.reboot",
         "sys.bootstart", "clip.get", "clip.set", "app.py" };
     for (TUint i = 0; i < sizeof(kOps) / sizeof(kOps[0]); i++)
@@ -1670,6 +1682,62 @@ void CConn::OpKey(TUint aSeq, const CJson& aArgs)
     iW.Reset(); iW.BeginObj();
     iW.KBool(_L8("ok"), ETrue); iW.KStr8(_L8("key"), name); iW.KStr8(_L8("action"), act);
     iW.KInt(_L8("scan"), KKeys[k].iScan); iW.KInt(_L8("code"), KKeys[k].iCode);
+    iW.EndObj();
+    SendJson(1, aSeq, iW);
+}
+
+// input.touch {action, x, y} / input.tap {x, y} / input.swipe {x1, y1, x2,
+// y2, duration_ms} - same ops and limits as phone/server/handlers.py.
+void CConn::OpTouch(TUint aSeq, const TDesC8& aOp, const CJson& aArgs)
+{
+    if (!HasCap(ECapabilitySwEvent)) {
+        Err(aSeq, _L8("process lacks SwEvent (reinstall the SIS on an Open4All phone)"));
+        return;
+    }
+    TInt pen = 0;
+    if (HAL::Get(HALData::EPen, pen) != KErrNone || !pen) {
+        Err(aSeq, _L8("touch input unsupported: no touch screen (HAL EPen = 0)"));
+        return;
+    }
+    CSlScreen& scr = iSrv.Screen();
+    TInt e = KErrNone;
+    iW.Reset(); iW.BeginObj(); iW.KBool(_L8("ok"), ETrue);
+    if (aOp == _L8("input.touch")) {
+        TBuf8<8> act;
+        act.Copy(aArgs.Str(_L8("action")).Left(8));
+        TInt a = act == _L8("down") ? 0 : act == _L8("move") ? 1 : act == _L8("up") ? 2 : -1;
+        if (a < 0) { ErrFmt(aSeq, _L8("unknown touch action '%S' (down, move, up)"), &act); return; }
+        TInt x = aArgs.Int(_L8("x"), -1), y = aArgs.Int(_L8("y"), -1);
+        e = scr.InjectPointer(x, y, a);
+        iW.KStr8(_L8("action"), act); iW.KInt(_L8("x"), x); iW.KInt(_L8("y"), y);
+    } else if (aOp == _L8("input.tap")) {
+        TInt x = aArgs.Int(_L8("x"), -1), y = aArgs.Int(_L8("y"), -1);
+        e = scr.InjectPointer(x, y, 0);
+        if (e == KErrNone) e = scr.InjectPointer(x, y, 2);
+        iW.KInt(_L8("x"), x); iW.KInt(_L8("y"), y);
+    } else {
+        TInt x1 = aArgs.Int(_L8("x1"), -1), y1 = aArgs.Int(_L8("y1"), -1);
+        TInt x2 = aArgs.Int(_L8("x2"), -1), y2 = aArgs.Int(_L8("y2"), -1);
+        TInt ms = aArgs.Int(_L8("duration_ms"), 300);
+        if (ms < 0) ms = 0;
+        if (ms > 5000) ms = 5000;
+        TInt steps = ms / 20;
+        if (steps < 1) steps = 1;
+        e = scr.InjectPointer(x1, y1, 0);
+        for (TInt i = 1; e == KErrNone && i <= steps; i++) {
+            User::After(ms * 1000 / steps);
+            if (x1 != x2 || y1 != y2)
+                e = scr.InjectPointer(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps, 1);
+        }
+        TInt e2 = scr.InjectPointer(x2, y2, 2);
+        if (e == KErrNone) e = e2;
+        iW.KInt(_L8("x1"), x1); iW.KInt(_L8("y1"), y1);
+        iW.KInt(_L8("x2"), x2); iW.KInt(_L8("y2"), y2); iW.KInt(_L8("duration_ms"), ms);
+    }
+    if (e != KErrNone) {
+        ErrFmt(aSeq, _L8("%S failed rc=%d (x, y must be inside the screen)"), &aOp, e);
+        return;
+    }
     iW.EndObj();
     SendJson(1, aSeq, iW);
 }

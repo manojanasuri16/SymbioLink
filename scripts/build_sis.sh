@@ -18,6 +18,15 @@
 #
 #   sh scripts/build_native.sh      # optional: the native binaries
 #   sh scripts/build_sis.sh
+#   PYS60=2.0 sh scripts/build_sis.sh
+#
+# PYS60=2.0 builds the same app for the Python for S60 2.0.0 runtime (Python
+# 2.5, package 0x20022EE8; touch input on Symbian^3/Belle) instead:
+# src/symbiolink/data/SymbioLink-pys60-2.0.sis, with kf__symbiolink.pyd and the
+# 2.0 packager generated from the PyS60 2.0.0 sources (scripts/ensymble20.py,
+# PYS60_20=<dir with src/ and packager/>). No rscfix there: 2.0 reads appuifw's
+# resource file from C: always. Same app UID: it replaces the 1.4.5 build.
+# docs/PYS60-2.0.md.
 #
 # Needs Python 2 for ensymble (PyS60 apps are packaged by a Python 2 tool). By
 # default it uses the interpreter that ships with the RetroSend checkout next
@@ -53,9 +62,23 @@ VERSION=$(sed -n "s/^VERSION = 'symbiolink \([0-9.]*\)'.*/\1/p" \
 [ -x "$PY2" ] || { echo "no Python 2 at $PY2 (set PY2=...)" >&2; exit 1; }
 [ -f "$ENSYMBLE" ] || { echo "no ensymble at $ENSYMBLE (set ENSYMBLE=...)" >&2; exit 1; }
 
-echo "building SymbioLink $VERSION"
+PYS60=${PYS60:-1.4.5}
+case "$PYS60" in
+    1.4.5) PYD=_symbiolink.pyd ;;
+    2.0)
+        PYD=kf__symbiolink.pyd
+        PYS60_20=${PYS60_20:-$HOME/nokia_n79/symbian-s60v3-toolchain/pys60-2.0.0}
+        ENS20="$ROOT/build/ensymble20"
+        "$PY2" "$HERE/ensymble20.py" "$PYS60_20/src/src/tools/py2sis/ensymble" \
+            "$PYS60_20/packager/PythonForS60" "$ENS20"
+        ;;
+    *) echo "PYS60 must be 1.4.5 or 2.0" >&2; exit 1 ;;
+esac
+
+echo "building SymbioLink $VERSION for Python for S60 $PYS60"
 OUT="$ROOT/src/symbiolink/data/SymbioLink.sis"
 APPONLY="$ROOT/src/symbiolink/data/SymbioLink-app.sis"
+[ "$PYS60" = 2.0 ] && APPONLY="$ROOT/src/symbiolink/data/SymbioLink-pys60-2.0.sis"
 mkdir -p "$ROOT/build/app" "$(dirname "$OUT")" "$ROOT/cert"
 rm -rf "$ROOT/build/app"
 mkdir -p "$ROOT/build/app"
@@ -64,7 +87,7 @@ mkdir -p "$ROOT/build/app"
 # imported by name from the starter (default.py).
 cp "$ROOT"/phone/server/*.py "$ROOT/build/app/"
 cp "$ROOT"/phone/platforms/s60v3.py "$ROOT/build/app/"
-cp "$ROOT"/phone/devices/n79.py "$ROOT/build/app/"
+cp "$ROOT"/phone/devices/n79.py "$ROOT"/phone/devices/n808.py "$ROOT/build/app/"
 # Crash-capture helper for any PyS60 app: \resource\ is on every PyS60
 # app's import path (see phone/lib/symbiolink_crash.py).
 mkdir -p "$ROOT/build/app/extras/resource"
@@ -79,11 +102,11 @@ fi
 
 # Native helper: only the installer may write \sys\bin, so it goes in the SIS.
 EXTRAS="--extrasdir=extras"   # always: resource/symbiolink_crash.py
-if [ -f "$ROOT/phone/native/out/_symbiolink.pyd" ]; then
+if [ -f "$ROOT/phone/native/out/$PYD" ]; then
     mkdir -p "$ROOT/build/app/extras/sys/bin"
-    cp "$ROOT/phone/native/out/_symbiolink.pyd" "$ROOT/build/app/extras/sys/bin/"
+    cp "$ROOT/phone/native/out/$PYD" "$ROOT/build/app/extras/sys/bin/"
     EXTRAS="--extrasdir=extras"
-    echo "including _symbiolink.pyd (native screen capture + capability report)"
+    echo "including $PYD (native screen capture + capability report)"
 else
     echo "note: no _symbiolink.pyd (run scripts/build_native.sh); the app falls back"
     echo "      to PyS60 graphics.screenshot() and reports no capability list"
@@ -113,7 +136,9 @@ fi
 # copies appuifw's resource file onto SymbioLink's drive. PyS60 1.4.5 loads it
 # from the APP's drive, so without it SymbioLink on E: with Python on C: (or
 # the other way round) closes at once. Needs an unlocked phone (Open4All).
-if [ -f "$ROOT/phone/native/out/symbiolink_rscfix.exe" ]; then
+if [ "$PYS60" = 2.0 ]; then
+    : # not needed: PyS60 2.0 loads c:\resource\apps\kf_appuifwmodule.rsc
+elif [ -f "$ROOT/phone/native/out/symbiolink_rscfix.exe" ]; then
     mkdir -p "$ROOT/build/app/extras/sys/bin" "$ROOT/build/app/extras/resource/symbiolink"
     cp "$ROOT/phone/native/out/symbiolink_rscfix.exe" "$ROOT/build/app/extras/sys/bin/"
     cp "$ROOT/phone/vendor/rscfix/appuifwmodule.rsc" "$ROOT/build/app/extras/resource/symbiolink/"
@@ -156,6 +181,33 @@ fi
 # phone or with a developer certificate. --runinstall starts the app when the
 # installer finishes, so a self-update (symdb install SymbioLink.sis) comes
 # back on its own.
+CAPS=NetworkServices+LocalServices+ReadUserData+WriteUserData+UserEnvironment+SwEvent+TrustedUI+PowerMgmt
+if [ "$PYS60" = 2.0 ]; then
+    # The 2.0 packager: .py shipped as source (the host is not Python 2.5),
+    # socket = btsocket (--mode pys60), S60 3rd Ed platform only. It must run
+    # in its own directory (templates/, module-repo/).
+    (cd "$ENS20" && "$PY2" ensymble.py py2sis \
+        --uid=$UID_APP \
+        --appname=SymbioLink \
+        --version="$VERSION" \
+        --caption=SymbioLink \
+        --shortcaption=SymbioLink \
+        --vendor=SymbioLink \
+        --caps=$CAPS \
+        --heapsize=4k,8M \
+        --runinstall \
+        --sourcecode \
+        --mode=pys60 \
+        --platform-uid=0x101f7961 \
+        $EXTRAS \
+        --cert="$ROOT/cert/symbiolink_cert.pem" \
+        --privkey="$ROOT/cert/symbiolink_key.pem" \
+        "$ROOT/build/app" "$APPONLY" </dev/null)
+    rm -f "$ENS20/debug.txt"
+    echo "built src/symbiolink/data/SymbioLink-pys60-2.0.sis (app only; needs Python for S60 2.0.0)"
+    ls -l "$APPONLY"
+    exit 0
+fi
 "$PY2" "$HERE/py2sis_rscfix.py" "$(dirname "$ENSYMBLE")" \
     --uid=$UID_APP \
     --appname=SymbioLink \

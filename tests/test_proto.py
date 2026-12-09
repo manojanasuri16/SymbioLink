@@ -275,6 +275,39 @@ class SymdbCli(unittest.TestCase):
         self.assertEqual(self.phone.keys, [("menu", "press"), ("select", "press")])
         self.assertEqual(self.phone.texts, ["hello N79"])
 
+    def test_input_touch_forms(self):
+        self.phone.touch = True
+        self.phone.screen = (360, 640)
+        for argv in (("tap", "10", "600"), ("swipe", "0", "0", "100", "40", "40"),
+                     ("longpress", "5", "6", "20"), ("touch", "down", "1", "2")):
+            code, text = self.run_cli("-s", self.address, "input", *argv)
+            self.assertEqual(code, 0, text)
+        t = self.phone.touches
+        self.assertEqual(t[:2], [("down", 10, 600), ("up", 10, 600)])
+        self.assertEqual(t[2], ("down", 0, 0))
+        self.assertIn(("up", 100, 40), t)
+        self.assertEqual(t[-3:], [("down", 5, 6), ("up", 5, 6), ("down", 1, 2)])
+        code, text = self.run_cli("-s", self.address, "input", "tap", "1")
+        self.assertEqual(code, 2, text)
+        self.assertIn("usage: symdb input tap X Y", text)
+        # outside the screen: the phone's error, not a crash
+        code, text = self.run_cli("-s", self.address, "input", "tap", "400", "10")
+        self.assertNotEqual(code, 0, text)
+
+    def test_touch_request_parsing(self):
+        from symbiolink.cli import touch_request
+        self.assertEqual(touch_request("tap", ["3", "4"]), ("input.tap", {"x": 3, "y": 4}))
+        self.assertEqual(touch_request("swipe", ["1", "2", "3", "4"])[1]["duration_ms"], 300)
+        self.assertEqual(touch_request("longpress", ["1", "2"]),
+                         ("input.swipe", {"x1": 1, "y1": 2, "x2": 1, "y2": 2,
+                                          "duration_ms": 1000}))
+        self.assertEqual(touch_request("touch", ["up", "5", "6"]),
+                         ("input.touch", {"x": 5, "y": 6, "action": "up"}))
+        for kind, vals in (("touch", ["press", "1", "2"]), ("swipe", ["1", "2"]),
+                           ("tap", ["a", "b"])):
+            with self.assertRaises(ValueError):
+                touch_request(kind, vals)
+
     def test_shell_mkdir_and_rm(self):
         code, text = self.run_cli("-s", self.address, "shell", "mkdir", "C:\\Data\\newdir")
         self.assertEqual(code, 0, text)

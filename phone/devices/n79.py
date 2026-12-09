@@ -43,6 +43,12 @@ KEYS = {
     '9': (0x39, 0x39),
     'star':        (0x2A, 0x2A),     # '*'
     'hash':        (0x7F, 0x23),     # EStdKeyHash, code '#'
+    # Side keys (0.7.0). Camera half/full press measured on the N79 with
+    # RetroKeyTest (0xE2/0xE3); volume keys are the e32keys.h standard codes.
+    'volup':       (0xA2, 0xF840),   # EStdKeyIncVolume / EKeyIncVolume
+    'voldown':     (0xA3, 0xF841),   # EStdKeyDecVolume / EKeyDecVolume
+    'focus':       (0xE2, 0xF880),   # EStdKeyApplication19: camera key half press
+    'camera':      (0xE3, 0xF881),   # EStdKeyApplication1A: camera key full press
 }
 
 

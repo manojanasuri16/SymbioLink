@@ -114,12 +114,13 @@ uv run symcast --fake        # a simulated phone, no hardware needed
 | `scrcpy` | `symcast` | finds the phone itself: USB cable first, then the last Wi-Fi phone, then discovery; about 8-10 fps (the phone's JPEG encoding is the limit) |
 | `scrcpy -s <serial>` | `symcast --usb` / `symcast 192.168.1.20` | pick the link explicitly |
 | `scrcpy --record file.mp4` | `symcast ... --record file.avi` | MJPEG AVI via ffmpeg |
-| mouse and keyboard | keyboard + clickable keypad | the phones have no touchscreen |
+| mouse and keyboard | keyboard + clickable keypad; mouse = finger on touch-screen phones (0.7.0) | click = tap, drag = swipe, hold = long press |
 | `scrcpy --max-size` | `symcast --scale 2` | window scale |
 
 Keys in the symcast window: arrows = d-pad, Enter/Space = select, F1 / F2 =
 left / right softkey (Esc = right softkey), F3 = call, F4 = end, F5 = menu,
-Backspace/Delete = clear, 0-9 * # direct, Ctrl+T = type text, Ctrl+S =
+Backspace/Delete = clear, 0-9 * # direct, PgUp/PgDn = volume, F6 = camera
+key, Ctrl+T = type text, Ctrl+S =
 screenshot to ~/Pictures, Ctrl+R = reconnect, H or ? = help overlay.
 
 ## Python API
@@ -179,7 +180,7 @@ written and covered by the offline tests only.
 | `symcast --record out.mp4` | **verified** (N82) | writes H.264; a still screen records one frame (the delta format sends nothing then) |
 | Drag and drop | **implemented** | |
 | Bluetooth (`-s bt:MAC`), several phones (`-s`), libusb (`-s usblib`) | **implemented** | Windows/macOS untested |
-| Touch injection | **blocked** | needs a touchscreen device |
+| Touch injection (`symdb input tap/swipe/longpress/touch`, mouse in symcast) | **implemented** (0.7.0), not yet tried on hardware | Symbian^3 / Belle touch screens; follows screen rotation |
 | Reboot | **unsupported** | no public API on S60 3rd Edition |
 
 Open issues are tracked in [docs/CHECKLIST.md](https://github.com/manojanasuri16/SymbioLink/blob/main/docs/CHECKLIST.md) ("0.6.x open issues").
@@ -193,8 +194,10 @@ Open issues are tracked in [docs/CHECKLIST.md](https://github.com/manojanasuri16
 
 ## Limitations (read before filing a bug)
 
-- **PyS60 1.4.5 only.** One Python runtime per S60 3rd Edition generation; S60
-  5th Edition and Symbian^3 ship PyS60 2.x with a different socket API.
+- **PyS60 1.4.5 only.** One Python runtime per S60 3rd Edition generation. S60
+  5th Edition and Symbian^3 normally use PyS60 2.x (Python 2.5, `btsocket`,
+  `kf_` pyd names); the Symbian Belle support in 0.7.0 assumes the 1.4.5
+  runtime installs and runs there, which is not verified yet.
 - **Frame rate is capped at about 10 fps** by the phone's JPEG encode.
 - **One client at a time**, and the phone cannot tell who connected (PyS60 has
   no `getpeername`), hence the UDP announcement direction.
@@ -223,7 +226,7 @@ SymbioLink is built for and tested on **S60 3rd Edition** phones (Symbian OS 9.1
 |---|---|---|---|
 | S60 3rd Edition (+ FP1, FP2) | 9.1-9.3 | N79, N82, N95, E71 | **supported** (tested on N79, N82) |
 | S60 5th Edition (Symbian^1) | 9.4 | 5800, N97 | not tried; touch screen, so key-only mirroring needs touch input |
-| Symbian^3, Anna, Belle | 9.5 / 10.x | N8, E7, 808 PureView | not tried; Qt-based, different SDK |
+| Symbian^3, Anna, Belle | 9.5 / 10.x | N8, E7, 808 PureView | **experimental** (0.7.0): any screen size and rotation, touch input, 808 key profile; untested on hardware |
 | S60 1st and 2nd Edition | 6.1-8.1 | 6600, 7650, N-Gage | not tried; no secure platform, different native ABI |
 | UIQ 3 | 9.1-9.2 | P990, G900 | not tried; different UI and key model |
 | Series 80, Series 90 | 6.x-7.x | 9500, 7710 | not tried |

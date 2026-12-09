@@ -7,6 +7,9 @@
 # Install: symdb setup-udev --install   (or: sudo install -m644 70-symbiolink.rules /etc/udev/rules.d/ &&
 #          sudo udevadm control --reload)
 # Must sort before 73-seat-late.rules or TAG+="uaccess" is ignored.
+# Matches every Nokia product id, so Symbian^3/Belle phones in PC Suite
+# ("Nokia Suite") mode are covered too (e.g. 0421:05D1 per Nokia's drivers;
+# not yet seen on Linux). MTP / mass storage modes have no serial port.
 ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0421", RUN+="/bin/sh -c 'modprobe cdc_acm; echo 0421 $attr{idProduct} 02 > /sys/bus/usb/drivers/cdc_acm/new_id || true'"
 SUBSYSTEM=="tty", KERNEL=="ttyACM*", ATTRS{idVendor}=="0421", MODE="0660", GROUP="uucp", TAG+="uaccess"
 # 3. (0.6) The USB device node itself, for the libusb transport
