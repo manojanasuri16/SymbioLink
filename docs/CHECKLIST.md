@@ -147,6 +147,14 @@ client) and the install aborted. The app also did not exit by itself within
 | `symdb wait-for-device` | client retry loop | after self-update and after a manual restart |
 | FP1 (N82) | swinstcli ordinals 8/11/13/31/32 checked against the FP1 SDK stub (shared ones match) | the same list on the N82 |
 
+## Supported devices
+
+| Phone | Verified | Untested |
+|---|---|---|
+| Nokia N79 (S60 3rd FP2) | all | - |
+| Nokia N82 (S60 3rd FP1) | all | - |
+| Nokia 808 (Belle) | - | 0.7.0-0.7.2: touch input, symcast mouse as finger, 808 key profile, rotation-aware capture, tabbed phone UI, `SymbioLink-pys60-2.0.sis` |
+
 ## Blocked
 
 | Item | Blocked on |

@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **adb and scrcpy, for Symbian.** Android has `adb` (Android Debug Bridge) and
-`scrcpy`. SymbioLink brings the same workflow to Symbian S60 3rd Edition phones:
+`scrcpy`. SymbioLink brings the same workflow to S60v3 and Symbian^3 phones:
 
 | Android | Symbian (this package) | What it is |
 |---|---|---|
@@ -30,8 +30,8 @@ symcast --usb                # mirror and control the phone
 > (RomPatcher+) or use a developer certificate first:
 > [symbian-unlock-guide](https://github.com/manojanasuri16/symbian-unlock-guide).
 
-Built for S60 3rd Edition (Symbian OS 9.1-9.3, FP1 and FP2). *Tested on: Nokia
-N79 (FP2) and Nokia N82 (FP1), over Wi-Fi and USB.*
+Built for S60 3rd Edition (Symbian OS 9.1-9.3, FP1 and FP2), with touch-screen
+Symbian^3 / Belle support added in 0.7.x. See [Supported devices](#supported-devices).
 
 <p align="center">
   <a href="https://manojanasuri16.github.io/SymbioLink/demo.html">
@@ -40,6 +40,23 @@ N79 (FP2) and Nokia N82 (FP1), over Wi-Fi and USB.*
 </p>
 
 ---
+
+## Supported devices
+
+| Phone | Family | Verified | Untested |
+|---|---|---|---|
+| Nokia N79 | S60 3rd Edition FP2 | everything, over Wi-Fi and USB | - |
+| Nokia N82 | S60 3rd Edition FP1 | everything, over Wi-Fi and USB | - |
+| Nokia 808 PureView | Symbian Belle | nothing yet | support added in 0.7.0-0.7.2, **not yet run on hardware** (below) |
+
+Added for touch-screen phones (Nokia 808 is the target), all untested on
+hardware: touch input (`symdb input tap/swipe/longpress/touch`), mouse as a
+finger in symcast (click = tap, drag = swipe, hold = long press), a 808 key
+profile, rotation-aware screen capture, the new tabbed phone UI, and a PyS60 2.0
+build (`SymbioLink-pys60-2.0.sis`, shipped inside the package) for finger touch.
+Other S60 3rd Edition phones should work like the N79 and N82 but have not been
+tried. Note: this section is new since the last release, so the PyPI page keeps
+the older README until the next release.
 
 ## Quick start
 
@@ -218,15 +235,15 @@ Open issues are tracked in [docs/CHECKLIST.md](https://github.com/manojanasuri16
 - **Bluetooth and the libusb transport are new in 0.6** and only partly
   tested (see docs/CHECKLIST.md); Windows/macOS USB is untested.
 
-## Scope: S60 3rd Edition only, for now
+## Scope
 
-SymbioLink is built for and tested on **S60 3rd Edition** phones (Symbian OS 9.1-9.3, FP1 and FP2) only: the Nokia N79 and N82. Other Symbian families use different UI layers, SDKs and security rules, so the phone app and the native module (`_symbiolink.pyd`, the USB relay, the capture and key-injection code) will not simply install or run on them.
+SymbioLink is verified on **S60 3rd Edition** phones (Symbian OS 9.1-9.3, FP1 and FP2): the Nokia N79 and N82. Symbian Belle (Nokia 808) support exists since 0.7.0 but is untested on hardware. Other Symbian families use different UI layers, SDKs and security rules, so the phone app and the native module (`_symbiolink.pyd`, the USB relay, the capture and key-injection code) will not simply install or run on them.
 
 | Family | Symbian OS | Example phones | Status here |
 |---|---|---|---|
 | S60 3rd Edition (+ FP1, FP2) | 9.1-9.3 | N79, N82, N95, E71 | **supported** (tested on N79, N82) |
 | S60 5th Edition (Symbian^1) | 9.4 | 5800, N97 | not tried; touch screen, so key-only mirroring needs touch input |
-| Symbian^3, Anna, Belle | 9.5 / 10.x | N8, E7, 808 PureView | **experimental** (0.7.0): any screen size and rotation, touch input, 808 key profile; untested on hardware |
+| Symbian^3, Anna, Belle | 9.5 / 10.x | N8, E7, 808 PureView | **experimental** (0.7.0-0.7.2): any screen size and rotation, touch input, 808 key profile, PyS60 2.0 build; untested on hardware |
 | S60 1st and 2nd Edition | 6.1-8.1 | 6600, 7650, N-Gage | not tried; no secure platform, different native ABI |
 | UIQ 3 | 9.1-9.2 | P990, G900 | not tried; different UI and key model |
 | Series 80, Series 90 | 6.x-7.x | 9500, 7710 | not tried |

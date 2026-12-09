@@ -39,7 +39,7 @@ against the fake phone; hardware test pending (docs/CHECKLIST.md).
 | `adb shell dumpsys battery` | `symdb shell battery` | |
 | `adb shell input keyevent KEYCODE_MENU` | `symdb input key menu` | keys: `up down left right select lsk rsk call end menu clear 0-9 star hash volup voldown focus camera` (`focus` = camera key half press) |
 | `adb shell input text "hello"` | `symdb input text hello` | |
-| `adb shell input tap 100 200` | `symdb input tap 100 200` | touch-screen phones; screen pixels in the current orientation (as in `screencap`) |
+| `adb shell input tap 100 200` | `symdb input tap 100 200` | touch-screen phones (Nokia 808 support is untested on hardware); screen pixels in the current orientation (as in `screencap`) |
 | `adb shell input swipe 10 500 10 100 300` | `symdb input swipe 10 500 10 100 300` | duration in ms (default 300, max 5000) |
 | `adb shell input swipe 50 50 50 50 1000` | `symdb input longpress 50 50 [ms]` | default 1000 ms |
 | `adb shell input motionevent DOWN 5 5` | `symdb input touch down 5 5` | `down`, `move`, `up` one event at a time |
