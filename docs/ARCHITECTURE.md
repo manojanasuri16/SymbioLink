@@ -101,7 +101,7 @@ modules exist, what a capability's state is, how a screenshot is taken. A
 second adapter (S60 5th Edition / Symbian^3) means one more module, not a
 branch inside the server.
 
-**`phone/devices/n79.py` + `profiles/n79.json`** - data: screen size, touch,
+**`phone/devices/n79.py` + `profiles/n79.json`** (and `n808.py` + `n808.json`, 0.7.0, untested on hardware) - data: screen size, touch,
 key map, notes. `profiles/` is the machine-readable mirror used by PC tools and
 documentation.
 

@@ -28,7 +28,7 @@ Request (0.6): `{"client": "symdb", "proto": 1, "hello": 2, "pc_id": "<16 hex>"}
 (`pc_id` only once this PC has one, see *Pairing*).
 
 ```json
-{"ok": true, "proto": 1, "hello": 2, "server": "symbiolink 0.6.0",
+{"ok": true, "proto": 1, "hello": 2, "server": "symbiolink 0.7.2",
  "device": {...}, "caps": {...},
  "auth": {"state": "ok", "phone_id": "3f2a9c0d11e4b7a8",
           "challenge": "<32 hex>", "paired": 1, "trusted": 0, "via": "tcp",
@@ -60,7 +60,7 @@ States: `ok`, `degraded`, `unsupported`, `blocked`, `unverified`.
 
 ```json
 {"model": "Nokia N79", "platform": "S60 3rd Edition",
- "os_version": "…", "screen": {"width": 240, "height": 320, "touch": false},
+ "os_version": "…", "screen": {"width": 240, "height": 320, "rotation": 0, "touch": false},
  "memory": {"ram_free": 61145088, "ram_total": 100663296},
  "native": {"loaded": true, "error": null}, "profile": "n79",
  "uptime_s": 3605, "started_at_boot": false}

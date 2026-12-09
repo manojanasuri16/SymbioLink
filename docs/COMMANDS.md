@@ -43,7 +43,7 @@ against the fake phone; hardware test pending (docs/CHECKLIST.md).
 | `adb shell input swipe 10 500 10 100 300` | `symdb input swipe 10 500 10 100 300` | duration in ms (default 300, max 5000) |
 | `adb shell input swipe 50 50 50 50 1000` | `symdb input longpress 50 50 [ms]` | default 1000 ms |
 | `adb shell input motionevent DOWN 5 5` | `symdb input touch down 5 5` | `down`, `move`, `up` one event at a time |
-| `adb exec-out screencap -p > s.png` | `symdb screencap s.jpg` | JPEG, full 240x320 |
+| `adb exec-out screencap -p > s.png` | `symdb screencap s.jpg` | JPEG, full screen (follows rotation) |
 | `adb install app.apk` | `symdb install app.sis [--drive C\|E]` | silent (`RSWInstSilentLauncher`): pushes to `C:\Data\symdb_install.sis`, installs, deletes the copy. Installing SymbioLink itself hands over to `symbiolink_updater.exe` and waits for the new version (see *Self-update*). **Needs a developer-unlocked phone** (TrustedUI) |
 | `adb uninstall pkg` | `symdb uninstall 0x2000ABCD` | silent, by package UID. **Needs a developer-unlocked phone** |
 | `adb shell pm list packages` | `symdb shell pm list [FILTER]` | UID, caption, exe path (`RApaLsSession`) |
