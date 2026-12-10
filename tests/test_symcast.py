@@ -253,7 +253,7 @@ class FormatTest(unittest.TestCase):
             fh.write(b"x" * 70000)
         sis = os.path.join(src, "app.sis")
         with open(sis, "wb") as fh:
-            fh.write(bytes.fromhex("7a1a2010") + b"\0" * 4 + bytes.fromhex("44d5a3e7") + b"\0" * 100)
+            fh.write(bytes.fromhex("7a1a2010") + b"\0" * 4 + bytes.fromhex("44040010") + b"\0" * 100)
         msgs = []
         win.drops.message.connect(lambda t, ms: msgs.append(t))
         win.drops.handle([doc, sis])
@@ -262,8 +262,8 @@ class FormatTest(unittest.TestCase):
         self.assertTrue(any("pushed to E:" in m for m in msgs), msgs)
         with open(os.path.join(self.tmp, "notes.txt"), "rb") as fh:
             self.assertEqual(len(fh.read()), 70000)
-        self.assertIn("e7a3d544", self.phone.installed)
-        self.assertEqual(self.phone.install_log[-1][0], "e7a3d544")
+        self.assertIn("10000444", self.phone.installed)
+        self.assertEqual(self.phone.install_log[-1][0], "10000444")
         # the stream kept going through it
         n = win.client.frames
         self.assertTrue(pump_until(lambda: win.client.frames > n))
