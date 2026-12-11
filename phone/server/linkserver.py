@@ -44,7 +44,7 @@ def pick_device(platform):
         pass
     return DEVICE
 
-VERSION = 'symbiolink 0.7.3'
+VERSION = 'symbiolink 0.7.4'
 PORT = 47020                 # default; Options > Port can change it
 PORT_FILE = 'C:\\Data\\symbiolink_port.txt'   # also read by symbiolink_usb.exe
 # Self-update (symbiolink_updater.exe, docs/ARCHITECTURE.md): its mark file
@@ -1314,12 +1314,16 @@ class Bridge(object):
         elif self.pair_code and time.time() - self.pair_note_at > 20:
             self.pair_note(self.pair_code)
         if self.conn is not None:
-            # Keep the display on while a PC is connected: a key pressed while
-            # the screen is off only wakes it and is lost.
+            self.last_client_t = time.time()
+        if time.time() - getattr(self, 'last_client_t', 0) < 60:
+            # Keep the display on while a PC is connected and for 60 s after:
+            # symdb connects once per command, and a key pressed while the
+            # screen is off only wakes it and is lost.
             try:
                 e32.reset_inactivity()
             except:
                 pass
+        if self.conn is not None:
             # A write that never completes would otherwise hang the client for
             # ever with nothing in the log.
             if self.sending:
@@ -1362,13 +1366,14 @@ class Bridge(object):
                     pass
             self.conn = None
         appuifw.app.exit_key_handler = None
-        if self.quit_app:
-            # graceful exit request first; it takes effect when the script
-            # returns (PyS60 1.4.5 has no immediate exit call)
-            try:
-                appuifw.app.set_exit()
-            except:
-                pass
+        # Graceful exit request; it takes effect when the script returns
+        # (PyS60 1.4.5 has no immediate exit call). Without it a user Exit
+        # left the process alive on the 808 for minutes, so symbiolinkd
+        # did not take the port back.
+        try:
+            appuifw.app.set_exit()
+        except:
+            pass
         self.lock.signal()
 
     def exit_for_update(self):
