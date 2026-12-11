@@ -213,6 +213,12 @@ class Bridge(object):
         # event_callback brings pointer events on runtimes that have them
         # (PyS60 2.x); PyS60 1.4.5 only sends key events through it, which
         # on_event ignores (keys go through bind below).
+        # PyS60 2.0 on touch phones reserves the lower third of a canvas for
+        # an on-screen arrow pad; our UI is touch-ready, so turn it off.
+        try:
+            appuifw.app.directional_pad = False
+        except Exception:
+            pass
         try:
             self.canvas = appuifw.Canvas(redraw_callback=self.redraw,
                                          event_callback=self.on_event)
