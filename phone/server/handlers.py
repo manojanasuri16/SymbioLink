@@ -875,8 +875,24 @@ class Handlers(features.Features, clipboard.Clipboard):
         text = args.get('text') or u''
         if len(text) > 256:
             raise Unsupported('text too long (max 256 characters)')
+        # Touch phones (Belle virtual keypad): the editor's multi-tap FEP turns
+        # a bare '8' into 't'. A long press of the digit key types the digit.
+        longdigit = False
+        f = getattr(self.platform, 'touch_capability', None)
+        if f is not None:
+            try:
+                longdigit = f().get('state') == 'ok'
+            except Exception:
+                longdigit = False
         for ch in text:
-            self.platform.send_char(ord(ch))
+            if longdigit and ch in u'0123456789' and ch in KEYS:
+                scan = KEYS[ch][0]
+                self.platform.inject_key(scan, KEY_ACTIONS['down'])
+                time.sleep(1.0)
+                self.platform.inject_key(scan, KEY_ACTIONS['up'])
+                time.sleep(0.1)
+            else:
+                self.platform.send_char(ord(ch))
         return {'ok': True, 'sent': len(text)}, None
 
     # -------------------------------------------------------------- dispatch
